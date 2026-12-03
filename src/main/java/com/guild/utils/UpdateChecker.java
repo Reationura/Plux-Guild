@@ -102,6 +102,17 @@ public class UpdateChecker
 
     private void notifyOnlineAdmins(String latest, String current)
     {
+        if (!Bukkit.isPrimaryThread())
+        {
+            try
+            {
+                Bukkit.getScheduler().runTask(plugin, () -> notifyOnlineAdmins(latest, current));
+            }
+            catch (IllegalStateException ignored)
+            {
+            }
+            return;
+        }
         String permission = plugin.getConfig().getString("update-check.notify-permission", "guild.admin");
         String message = plugin.getMessage("update.available", "%latest%", latest, "%current%", current);
         for (org.bukkit.entity.Player player : Bukkit.getOnlinePlayers())

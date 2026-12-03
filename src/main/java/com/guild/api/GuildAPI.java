@@ -70,16 +70,8 @@ public final class GuildAPI implements GuildAPIProvider
     @Override
     public GuildData getGuildByTag(String tag)
     {
-        if (tag == null || tag.isEmpty()) return null;
-        for (Guild guild : plugin.getGuildManager().getGuilds().values())
-        {
-            String guildTag = guild.getTag();
-            if (guildTag != null && guildTag.equalsIgnoreCase(tag))
-            {
-                return new GuildData(guild);
-            }
-        }
-        return null;
+        Guild guild = plugin.getGuildManager().getGuildByTag(tag);
+        return guild != null ? new GuildData(guild) : null;
     }
 
     @Override

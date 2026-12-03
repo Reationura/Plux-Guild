@@ -509,8 +509,11 @@ public class GuildPlugin extends JavaPlugin
             shopConfig.reload();
             getLogger().info("Shop config reloaded");
         }
-        guildCurrency = new GuildCurrency(this);
-        getLogger().info("Currency system re-initialized");
+        if (guildCurrency != null)
+        {
+            guildCurrency.reload();
+            getLogger().info("Currency system re-initialized");
+        }
         if (playerNameCache != null)
         {
             playerNameCache.clearAllCaches();

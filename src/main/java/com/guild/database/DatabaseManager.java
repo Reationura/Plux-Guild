@@ -81,6 +81,7 @@ public class DatabaseManager
             migrateLegacySchema();
             loadGuilds();
             loadPlayerCurrencies();
+            loadPlayerSettings();
             plugin.getLogger().info("Database initialized: " + (mysql ? "MySQL" : "SQLite"));
         }
         catch (SQLException e)
@@ -267,9 +268,19 @@ public class DatabaseManager
                 while (rs.next())
                 {
                     String name = rs.getString("name");
+                    UUID owner;
+                    try
+                    {
+                        owner = UUID.fromString(rs.getString("owner"));
+                    }
+                    catch (Exception malformed)
+                    {
+                        plugin.getLogger().warning("跳过数据损坏的公会记录: " + name + "（会长 UUID 非法）");
+                        continue;
+                    }
+                    if (name == null || name.trim().isEmpty()) continue;
                     String tag = rs.getString("tag");
                     String tagColor = rs.getString("tag_color");
-                    UUID owner = UUID.fromString(rs.getString("owner"));
                     int level = rs.getInt("level");
                     long experience = rs.getLong("experience");
                     long dailyExperience = rs.getLong("daily_experience");
@@ -307,8 +318,18 @@ public class DatabaseManager
             {
                 while (rs.next())
                 {
-                    UUID uuid = UUID.fromString(rs.getString("uuid"));
-                    GuildRole role = GuildRole.valueOf(rs.getString("role"));
+                    UUID uuid;
+                    GuildRole role;
+                    try
+                    {
+                        uuid = UUID.fromString(rs.getString("uuid"));
+                        role = GuildRole.valueOf(rs.getString("role"));
+                    }
+                    catch (Exception malformed)
+                    {
+                        plugin.getLogger().warning("跳过数据损坏的成员记录 (公会: " + guild.getName() + ")");
+                        continue;
+                    }
                     long totalContribution = rs.getLong("total_contribution");
                     long dailyContribution = rs.getLong("daily_contribution");
                     boolean muted = rs.getBoolean("muted");
@@ -405,6 +426,61 @@ public class DatabaseManager
             return;
         }
         plugin.getGuildManager().loadPlayerCurrencyBalances(balances);
+    }
+
+    public void savePlayerSettings(UUID playerUuid, boolean allowInvites, boolean notifyOnline)
+    {
+        String sql = mysql
+            ? "INSERT INTO player_settings (uuid, guild_invites, join_notifications) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE guild_invites = ?, join_notifications = ?"
+            : "INSERT OR REPLACE INTO player_settings (uuid, guild_invites, join_notifications) VALUES (?, ?, ?)";
+        try (Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement(sql))
+        {
+            ps.setString(1, playerUuid.toString());
+            ps.setBoolean(2, allowInvites);
+            ps.setBoolean(3, notifyOnline);
+            if (mysql)
+            {
+                ps.setBoolean(4, allowInvites);
+                ps.setBoolean(5, notifyOnline);
+            }
+            ps.executeUpdate();
+        }
+        catch (SQLException e)
+        {
+            plugin.getLogger().log(Level.WARNING, "Failed to save player settings: " + playerUuid, e);
+        }
+    }
+
+    public void loadPlayerSettings()
+    {
+        Map<UUID, boolean[]> data = new HashMap<>();
+        try (Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement("SELECT uuid, guild_invites, join_notifications FROM player_settings");
+        ResultSet rs = ps.executeQuery())
+        {
+            while (rs.next())
+            {
+                try
+                {
+                    UUID uuid = UUID.fromString(rs.getString("uuid"));
+                    data.put(uuid, new boolean[]
+                    { rs.getBoolean("guild_invites"), rs.getBoolean("join_notifications") });
+                }
+                catch (IllegalArgumentException ignored)
+                {
+                }
+            }
+        }
+        catch (SQLException e)
+        {
+            plugin.getLogger().log(Level.WARNING, "Failed to load player settings", e);
+            return;
+        }
+        if (!data.isEmpty())
+        {
+            plugin.getGuildManager().loadPlayerSettings(data);
+        }
     }
 
     public long ensurePlayerCurrency(UUID playerUuid, long initialBalance)

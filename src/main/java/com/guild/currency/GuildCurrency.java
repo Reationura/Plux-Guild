@@ -85,7 +85,20 @@ public class GuildCurrency
         try
         {
             Class<?> ppApiClass = Class.forName("org.black_ixx.playerpoints.PlayerPoints");
-            Object ppApi = Bukkit.getServicesManager().getRegistration(ppApiClass).getProvider();
+            Object registration = Bukkit.getServicesManager().getRegistration(ppApiClass);
+            if (registration == null)
+            {
+                playerPointsEnabled = false;
+                ppMethodsInitialized = true;
+                return;
+            }
+            Object ppApi = registration.getClass().getMethod("getProvider").invoke(registration);
+            if (ppApi == null)
+            {
+                playerPointsEnabled = false;
+                ppMethodsInitialized = true;
+                return;
+            }
             cachedPlayerPointsApi = ppApi;
             ppLookUpMethod = ppApiClass.getMethod("lookUpUUID", UUID.class);
             ppGetMethod = ppApiClass.getMethod("get", UUID.class);
@@ -100,6 +113,14 @@ public class GuildCurrency
             playerPointsEnabled = false;
         }
         ppMethodsInitialized = true;
+    }
+
+    public synchronized void reload()
+    {
+        vaultInitialized = false;
+        vaultAvailable = false;
+        vaultEconomy = null;
+        initVault();
     }
 
     public boolean withdraw(UUID playerUuid, long amount, CurrencyType type)

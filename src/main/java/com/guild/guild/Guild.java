@@ -146,12 +146,32 @@ public class Guild
         }
         if (leveledUp && plugin != null)
         {
-            try
+            final int fromLevel = oldLevel;
+            final int toLevel = level;
+            final String guildName = name;
+            Runnable dispatch = () ->
             {
-                Bukkit.getPluginManager().callEvent(new GuildLevelUpEvent(name, oldLevel, level));
+                try
+                {
+                    Bukkit.getPluginManager().callEvent(new GuildLevelUpEvent(guildName, fromLevel, toLevel));
+                }
+                catch (Throwable ignored)
+                {
+                }
+            };
+            if (Bukkit.isPrimaryThread())
+            {
+                dispatch.run();
             }
-            catch (Throwable ignored)
+            else
             {
+                try
+                {
+                    Bukkit.getScheduler().runTask(plugin, dispatch);
+                }
+                catch (IllegalStateException ignored)
+                {
+                }
             }
         }
     }

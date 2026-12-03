@@ -21,6 +21,8 @@ public class GuildManager
 {
     private final GuildPlugin plugin;
     private final Map<String, Guild> guilds = new ConcurrentHashMap<>();
+    private final Map<String, Guild> guildsByTag = new ConcurrentHashMap<>();
+    private final Map<String, Guild> guildsView = Collections.unmodifiableMap(guilds);
     private final Map<UUID, String> playerGuilds = new ConcurrentHashMap<>();
     private final Map<String, List<GuildRequest>> requests = new ConcurrentHashMap<>();
     private final Map<UUID, GuildInvite> invites = new ConcurrentHashMap<>();
@@ -102,8 +104,9 @@ public class GuildManager
         }
         totalCacheMisses.increment();
         String name = plugin.getServer().getOfflinePlayer(uuid).getName();
-        if (name != null)
+        if (name != null && !name.isEmpty())
         {
+            if (playerNameCache.size() >= 8192) playerNameCache.clear();
             playerNameCache.put(uuid, name);
         }
         cleanupCacheIfNeeded();
@@ -281,6 +284,7 @@ public class GuildManager
         Bukkit.getPluginManager().callEvent(createEvent);
         if (createEvent.isCancelled()) return null;
         name = createEvent.getGuildName();
+        if (name == null || name.trim().isEmpty()) return null;
         String key = name.toLowerCase();
         if (guilds.containsKey(key)) return null;
         if (playerGuilds.containsKey(player.getUniqueId())) return null;
@@ -310,9 +314,24 @@ public class GuildManager
             guild.setTag(createEvent.getGuildTag());
         }
         guilds.put(key, guild);
+        indexTag(guild);
         playerGuilds.put(player.getUniqueId(), key);
         scheduleSave(guild);
         return guild;
+    }
+
+    private void indexTag(Guild guild)
+    {
+        String tag = guild.getTag();
+        if (tag == null || tag.isEmpty()) return;
+        guildsByTag.put(tag.toLowerCase(), guild);
+    }
+
+    private void unindexTag(Guild guild)
+    {
+        String tag = guild.getTag();
+        if (tag == null || tag.isEmpty()) return;
+        guildsByTag.remove(tag.toLowerCase(), guild);
     }
 
     public boolean renameGuild(String oldName, String newName, UUID operatorUuid)
@@ -321,8 +340,11 @@ public class GuildManager
         Guild guild = guilds.get(oldKey);
         if (guild == null) return false;
         if (!guild.getOwner().equals(operatorUuid)) return false;
-        String newKey = newName.toLowerCase();
+        String safeName = newName == null ? "" : newName.replace("&", "").replace("\u00a7", "");
+        if (safeName.isEmpty()) return false;
+        String newKey = safeName.toLowerCase();
         if (guilds.containsKey(newKey)) return false;
+        String storedOldName = guild.getName();
 
         long renameLeft = getRenameCooldownRemaining(guild);
         if (renameLeft > 0L)
@@ -332,8 +354,9 @@ public class GuildManager
             return false;
         }
         guilds.remove(oldKey);
-        guild.setName(newName);
+        guild.setName(safeName);
         guilds.put(newKey, guild);
+        indexTag(guild);
         for (UUID memberUuid : guild.getMembers().keySet())
         {
             playerGuilds.put(memberUuid, newKey);
@@ -346,7 +369,7 @@ public class GuildManager
         }
 
         pendingRenames.offer(new String[]
-        { oldName, newName });
+        { storedOldName, safeName });
 
         long renameCooldown = plugin.getGuildConfig().getRenameCooldown();
         if (renameCooldown > 0L)
@@ -367,7 +390,9 @@ public class GuildManager
             if (operator != null) operator.sendMessage(plugin.getMessage("guild.cooldown-tag", "%seconds%", String.valueOf(left)));
             return 2;
         }
+        unindexTag(guild);
         guild.setTag(tag);
+        indexTag(guild);
         long cooldown = plugin.getGuildConfig().getTagChangeCooldown();
         if (cooldown > 0L)
         {
@@ -384,6 +409,7 @@ public class GuildManager
         if (guild == null) return false;
         if (!guild.getOwner().equals(playerUuid)) return false;
         guilds.remove(key);
+        unindexTag(guild);
         for (UUID memberUuid : guild.getMembers().keySet())
         {
             playerGuilds.remove(memberUuid);
@@ -407,7 +433,14 @@ public class GuildManager
 
     public Guild getGuild(String name)
     {
+        if (name == null) return null;
         return guilds.get(name.toLowerCase());
+    }
+
+    public Guild getGuildByTag(String tag)
+    {
+        if (tag == null || tag.isEmpty()) return null;
+        return guildsByTag.get(tag.toLowerCase());
     }
 
     public Guild getPlayerGuild(UUID playerUuid)
@@ -655,7 +688,12 @@ public class GuildManager
         {
             GuildJoinEvent joinEvent = new GuildJoinEvent(player, guild.getName());
             Bukkit.getPluginManager().callEvent(joinEvent);
-            if (joinEvent.isCancelled()) return false;
+            if (joinEvent.isCancelled())
+            {
+                requestList.add(foundRequest);
+                requests.putIfAbsent(guildName.toLowerCase(), requestList);
+                return false;
+            }
         }
         guild.addMember(playerUuid, GuildRole.MEMBER);
         playerGuilds.put(playerUuid, guildName.toLowerCase());
@@ -666,8 +704,12 @@ public class GuildManager
 
     public boolean sendInvite(String guildName, UUID inviterUuid, UUID targetUuid, String targetName)
     {
-        Guild guild = guilds.get(guildName.toLowerCase());
+        Guild guild = getGuild(guildName);
         if (guild == null || !guild.hasPermission(inviterUuid, "invite")) return false;
+        if (!guild.canAddMember()) return false;
+        if (playerGuilds.containsKey(targetUuid)) return false;
+        PlayerSettings targetSettings = playerSettings.get(targetUuid);
+        if (targetSettings != null && !targetSettings.isAllowInvites()) return false;
         if (invites.containsKey(targetUuid)) return false;
 
         long left = remainingSeconds(inviteCooldownUntil.get(targetUuid));
@@ -687,15 +729,17 @@ public class GuildManager
 
     public boolean acceptInvite(UUID playerUuid)
     {
-        GuildInvite invite = invites.remove(playerUuid);
+        GuildInvite invite = invites.get(playerUuid);
         if (invite == null) return false;
         long now = System.currentTimeMillis();
-        if (now - invite.getInviteTime() > INVITE_EXPIRE_TIME) return false;
-
+        if (now - invite.getInviteTime() > INVITE_EXPIRE_TIME)
+        {
+            invites.remove(playerUuid);
+            return false;
+        }
         if (playerGuilds.containsKey(playerUuid)) return false;
-        Guild guild = guilds.get(invite.getGuildName());
+        Guild guild = getGuild(invite.getGuildName());
         if (guild == null || !guild.canAddMember()) return false;
-
         Player player = Bukkit.getPlayer(playerUuid);
         long joinLeft = remainingSeconds(joinCooldownUntil.get(playerUuid));
         if (joinLeft > 0L)
@@ -709,6 +753,7 @@ public class GuildManager
             Bukkit.getPluginManager().callEvent(joinEvent);
             if (joinEvent.isCancelled()) return false;
         }
+        invites.remove(playerUuid);
         guild.addMember(playerUuid, GuildRole.MEMBER);
         playerGuilds.put(playerUuid, invite.getGuildName());
         clearJoinCooldown(playerUuid);
@@ -762,30 +807,36 @@ public class GuildManager
         }
         if (finalAmount <= 0) return;
         GuildMember member = guild.getMember(playerUuid);
-
-        long expLimit = plugin.getExperienceConfig().getDailyExpLimit();
-        if (expLimit > 0 && guild.getDailyExperience() + finalAmount > expLimit)
+        synchronized (guild)
         {
-            finalAmount = Math.max(0L, expLimit - guild.getDailyExperience());
-        }
-        if (member != null)
-        {
-            long contributionLimit = plugin.getExperienceConfig().getDailyContributionLimit();
-            long contribution = finalAmount;
-            if (contributionLimit > 0 && member.getDailyContribution() + contribution > contributionLimit)
+            long expLimit = plugin.getExperienceConfig().getDailyExpLimit();
+            long granted = finalAmount;
+            if (expLimit > 0)
             {
-                contribution = Math.max(0L, contributionLimit - member.getDailyContribution());
+                long remaining = expLimit - guild.getDailyExperience();
+                if (remaining <= 0) return;
+                if (granted > remaining) granted = remaining;
             }
-            member.addContribution(contribution);
+            if (granted <= 0) return;
+            guild.addExperience(granted);
+            if (member != null)
+            {
+                long contributionLimit = plugin.getExperienceConfig().getDailyContributionLimit();
+                long contribution = granted;
+                if (contributionLimit > 0)
+                {
+                    long remaining = contributionLimit - member.getDailyContribution();
+                    contribution = remaining <= 0 ? 0L : Math.min(contribution, remaining);
+                }
+                if (contribution > 0) member.addContribution(contribution);
+            }
         }
-        if (finalAmount <= 0) return;
-        guild.addExperience(finalAmount);
         scheduleSave(guild);
     }
 
     public long getGuildBalance(String guildName)
     {
-        Guild guild = guilds.get(guildName.toLowerCase());
+        Guild guild = getGuild(guildName);
         return guild != null ? guild.getBank().getBalance() : 0L;
     }
 
@@ -813,10 +864,41 @@ public class GuildManager
         return false;
     }
 
+    private boolean reserveDailyBankUsage(UUID playerUuid, int index, long amount, long limit)
+    {
+        long today = java.time.LocalDate.now().toEpochDay();
+        final boolean[] allowed = { false };
+        dailyBankUsage.compute(playerUuid, (uuid, usage) ->
+        {
+            long[] current = usage;
+            if (current == null || current[0] != today)
+            {
+                current = new long[]
+                { today, 0L, 0L };
+            }
+            if (current[index] + amount <= limit)
+            {
+                current[index] += amount;
+                allowed[0] = true;
+            }
+            return current;
+        });
+        return allowed[0];
+    }
+
+    private void releaseDailyBankUsage(UUID playerUuid, int index, long amount)
+    {
+        dailyBankUsage.computeIfPresent(playerUuid, (uuid, usage) ->
+        {
+            usage[index] = Math.max(0L, usage[index] - amount);
+            return usage;
+        });
+    }
+
     public boolean depositToBank(String guildName, UUID playerUuid, long amount)
     {
         if (amount <= 0L) return false;
-        Guild guild = guilds.get(guildName.toLowerCase());
+        Guild guild = getGuild(guildName);
         if (guild == null || !guild.isMember(playerUuid)) return false;
         com.guild.config.BankConfig bankConfig = plugin.getBankConfig();
 
@@ -825,25 +907,18 @@ public class GuildManager
         long maxDeposit = bankConfig.getMaxDeposit();
         if (maxDeposit > 0 && amount > maxDeposit) return false;
 
-        long dailyLimit = bankConfig.getDailyDepositLimit();
-        if (dailyLimit > 0)
-        {
-            long[] usage = dailyBankUsage.computeIfAbsent(playerUuid, k -> new long[]
-            { java.time.LocalDate.now().toEpochDay(), 0L, 0L });
-            if (usage[0] != java.time.LocalDate.now().toEpochDay())
-            {
-                usage[0] = java.time.LocalDate.now().toEpochDay();
-                usage[1] = 0L;
-                usage[2] = 0L;
-            }
-            if (usage[1] + amount > dailyLimit) return false;
-        }
-
         long maxBalance = bankConfig.getMaxBalance();
         if (maxBalance > 0 && guild.getBank().getBalance() + amount > maxBalance) return false;
 
+        long dailyLimit = bankConfig.getDailyDepositLimit();
+        if (dailyLimit > 0 && !reserveDailyBankUsage(playerUuid, 1, amount, dailyLimit)) return false;
+
         GuildCurrency.CurrencyType currencyType = plugin.getCurrencyConfig().getCurrencyType();
-        if (!plugin.getGuildCurrency().withdraw(playerUuid, amount, currencyType)) return false;
+        if (!plugin.getGuildCurrency().withdraw(playerUuid, amount, currencyType))
+        {
+            if (dailyLimit > 0) releaseDailyBankUsage(playerUuid, 1, amount);
+            return false;
+        }
 
         double tax = bankConfig.getDepositTax();
         long net = amount;
@@ -851,33 +926,22 @@ public class GuildManager
         {
             net = (long) (amount * (1.0 - Math.min(tax, 1.0)));
         }
-        if (net <= 0)
+        if (net <= 0 || !guild.getBank().deposit(net))
         {
-
             plugin.getGuildCurrency().deposit(playerUuid, amount, currencyType);
+            if (dailyLimit > 0) releaseDailyBankUsage(playerUuid, 1, amount);
             return false;
         }
-        if (guild.getBank().deposit(net))
-        {
-            guild.getBank().addDepositRecord(getPlayerNameCached(playerUuid), net);
-
-            logLargeTransaction(bankConfig, playerUuid, guild.getName(), "DEPOSIT", amount, net);
-            if (dailyLimit > 0)
-            {
-                dailyBankUsage.get(playerUuid)[1] += amount;
-            }
-            scheduleSave(guild);
-            return true;
-        }
-
-        plugin.getGuildCurrency().deposit(playerUuid, amount, currencyType);
-        return false;
+        guild.getBank().addDepositRecord(getPlayerNameCached(playerUuid), net);
+        logLargeTransaction(bankConfig, playerUuid, guild.getName(), "DEPOSIT", amount, net);
+        scheduleSave(guild);
+        return true;
     }
 
     public boolean withdrawFromBank(String guildName, UUID playerUuid, long amount)
     {
         if (amount <= 0L) return false;
-        Guild guild = guilds.get(guildName.toLowerCase());
+        Guild guild = getGuild(guildName);
         if (guild == null || !guild.isMember(playerUuid) || !guild.hasPermission(playerUuid, "withdraw")) return false;
         com.guild.config.BankConfig bankConfig = plugin.getBankConfig();
 
@@ -886,22 +950,11 @@ public class GuildManager
         long maxWithdraw = bankConfig.getMaxWithdraw();
         if (maxWithdraw > 0 && amount > maxWithdraw) return false;
 
-        long dailyLimit = bankConfig.getDailyWithdrawLimit();
-        if (dailyLimit > 0)
-        {
-            long[] usage = dailyBankUsage.computeIfAbsent(playerUuid, k -> new long[]
-            { java.time.LocalDate.now().toEpochDay(), 0L, 0L });
-            if (usage[0] != java.time.LocalDate.now().toEpochDay())
-            {
-                usage[0] = java.time.LocalDate.now().toEpochDay();
-                usage[1] = 0L;
-                usage[2] = 0L;
-            }
-            if (usage[2] + amount > dailyLimit) return false;
-        }
-
         long minBalance = bankConfig.getMinBalance();
         if (guild.getBank().getBalance() - amount < minBalance) return false;
+
+        long dailyLimit = bankConfig.getDailyWithdrawLimit();
+        if (dailyLimit > 0 && !reserveDailyBankUsage(playerUuid, 2, amount, dailyLimit)) return false;
 
         double tax = bankConfig.getWithdrawTax();
         long net = amount;
@@ -909,22 +962,22 @@ public class GuildManager
         {
             net = (long) (amount * (1.0 - Math.min(tax, 1.0)));
         }
-        if (net <= 0) return false;
-        if (guild.getBank().withdraw(amount))
+        if (net <= 0 || !guild.getBank().withdraw(amount))
         {
-            guild.getBank().addWithdrawRecord(getPlayerNameCached(playerUuid), amount);
-
-            logLargeTransaction(bankConfig, playerUuid, guildName, "WITHDRAW", amount, net);
-
-            plugin.getGuildCurrency().deposit(playerUuid, net, plugin.getCurrencyConfig().getCurrencyType());
-            if (dailyLimit > 0)
-            {
-                dailyBankUsage.get(playerUuid)[2] += amount;
-            }
-            scheduleSave(guild);
-            return true;
+            if (dailyLimit > 0) releaseDailyBankUsage(playerUuid, 2, amount);
+            return false;
         }
-        return false;
+        boolean paid = plugin.getGuildCurrency().deposit(playerUuid, net, plugin.getCurrencyConfig().getCurrencyType());
+        if (!paid)
+        {
+            guild.getBank().deposit(amount);
+            if (dailyLimit > 0) releaseDailyBankUsage(playerUuid, 2, amount);
+            return false;
+        }
+        guild.getBank().addWithdrawRecord(getPlayerNameCached(playerUuid), amount);
+        logLargeTransaction(bankConfig, playerUuid, guildName, "WITHDRAW", amount, net);
+        scheduleSave(guild);
+        return true;
     }
 
     public long getPlayerGuildCurrency(UUID playerUuid)
@@ -1069,6 +1122,7 @@ public class GuildManager
     {
         PlayerSettings settings = getPlayerSettings(playerUuid);
         settings.toggleInvites();
+        savePlayerSettingsAsync(playerUuid);
         return settings.isAllowInvites();
     }
 
@@ -1076,17 +1130,46 @@ public class GuildManager
     {
         PlayerSettings settings = getPlayerSettings(playerUuid);
         settings.toggleNotify();
+        savePlayerSettingsAsync(playerUuid);
         return settings.isNotifyOnlineStatus();
+    }
+
+    private void savePlayerSettingsAsync(UUID playerUuid)
+    {
+        PlayerSettings settings = playerSettings.get(playerUuid);
+        if (settings == null) return;
+        final boolean invites = settings.isAllowInvites();
+        final boolean notify = settings.isNotifyOnlineStatus();
+        try
+        {
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () ->
+                plugin.getDatabaseManager().savePlayerSettings(playerUuid, invites, notify));
+        }
+        catch (IllegalStateException ignored)
+        {
+        }
+    }
+
+    public void loadPlayerSettings(Map<UUID, boolean[]> data)
+    {
+        data.forEach((uuid, flags) ->
+        {
+            PlayerSettings settings = new PlayerSettings(uuid);
+            settings.setAllowInvites(flags[0]);
+            settings.setNotifyOnlineStatus(flags[1]);
+            playerSettings.put(uuid, settings);
+        });
     }
 
     public Map<String, Guild> getGuilds()
     {
-        return Collections.unmodifiableMap(guilds);
+        return guildsView;
     }
 
     public void addGuild(Guild guild)
     {
         guilds.put(guild.getName().toLowerCase(), guild);
+        indexTag(guild);
         for (UUID memberUuid : guild.getMembers().keySet())
         {
             playerGuilds.put(memberUuid, guild.getName().toLowerCase());
