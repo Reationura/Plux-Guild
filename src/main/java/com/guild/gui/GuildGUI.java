@@ -165,6 +165,11 @@ public class GuildGUI
 
             private static String getPlayerName(UUID uuid)
             {
+                com.guild.GuildPlugin instance = com.guild.GuildPlugin.getInstance();
+                if (instance != null && instance.getGuildManager() != null)
+                {
+                    return instance.getGuildManager().getPlayerNameCached(uuid);
+                }
                 OfflinePlayer op = Bukkit.getOfflinePlayer(uuid);
                 return op.getName() != null ? op.getName() : "未知";
             }}

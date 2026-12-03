@@ -83,6 +83,6 @@ public double getHitRate()
         {
             lastCleanupTime = now;
             playerNameCache.clear();
-        }}
-
+        }
     }
+}

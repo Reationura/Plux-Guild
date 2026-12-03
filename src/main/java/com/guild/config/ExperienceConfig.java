@@ -4,9 +4,29 @@ import java.util.List;
 
 public class ExperienceConfig extends SimpleFileConfig
 {
+    private long cachedLevelBase;
+
+    private double cachedLevelGrowth;
+
+    private long cachedLevelMaxRequired;
+
+    private long cachedDailyExpLimit;
+
+    private long cachedDailyContributionLimit;
+
     public ExperienceConfig(GuildPlugin plugin)
     {
         super(plugin, "experience.yml");
+    }
+
+    @Override
+    protected void onLoad()
+    {
+        cachedLevelBase = config.getLong("level-formula.base", 500L);
+        cachedLevelGrowth = config.getDouble("level-formula.growth-rate", 0.02);
+        cachedLevelMaxRequired = config.getLong("level-formula.max-required", 0L);
+        cachedDailyExpLimit = config.getLong("daily-exp-limit", 0L);
+        cachedDailyContributionLimit = config.getLong("daily-contribution-limit", 0L);
     }
 
     public int getMonsterKillExp() { return config.getInt("events.monster-kill", 10); }
@@ -22,13 +42,13 @@ public class ExperienceConfig extends SimpleFileConfig
     public int getSmeltingExp() { return config.getInt("events.smelting", 4); }
     public int getTamingExp() { return config.getInt("events.taming", 10); }
     public int getAdvancementExp() { return config.getInt("events.advancement", 30); }
-    public long getDailyExpLimit() { return config.getLong("daily-exp-limit", 0L); }
-    public long getDailyContributionLimit() { return config.getLong("daily-contribution-limit", 0L); }
+    public long getDailyExpLimit() { return cachedDailyExpLimit; }
+    public long getDailyContributionLimit() { return cachedDailyContributionLimit; }
     public double getWeekendMultiplier() { return config.getDouble("weekend-multiplier", 1.0); }
     public double getHolidayMultiplier() { return config.getDouble("holiday-multiplier", 1.0); }
-    public long getLevelFormulaBase() { return config.getLong("level-formula.base", 500L); }
-    public double getLevelFormulaGrowthRate() { return config.getDouble("level-formula.growth-rate", 0.02); }
-    public long getLevelFormulaMaxRequired() { return config.getLong("level-formula.max-required", 0L); }
+    public long getLevelFormulaBase() { return cachedLevelBase; }
+    public double getLevelFormulaGrowthRate() { return cachedLevelGrowth; }
+    public long getLevelFormulaMaxRequired() { return cachedLevelMaxRequired; }
     public List<String> getNoExpBlocks() { return config.getStringList("no-exp-blocks"); }
     public List<String> getNoExpMobs() { return config.getStringList("no-exp-mobs"); }
     public boolean isCumulativeContribution() { return config.getBoolean("cumulative-contribution", true); }

@@ -4,18 +4,38 @@ import java.util.List;
 
 public class GuildConfig extends SimpleFileConfig
 {
+    private int cachedMaxLevel;
+
+    private int cachedBaseMembers;
+
+    private int cachedMembersPerLevel;
+
+    private int cachedMaxOfficers;
+
+    private String cachedDefaultTagColor;
+
     public GuildConfig(GuildPlugin plugin)
     {
         super(plugin, "guild.yml");
     }
 
-    public int getMaxLevel() { return config.getInt("max-level", 100); }
-    public int getMembersPerLevel() { return config.getInt("members-per-level", 5); }
-    public int getBaseMembers() { return config.getInt("base-members", 10); }
+    @Override
+    protected void onLoad()
+    {
+        cachedMaxLevel = config.getInt("max-level", 100);
+        cachedBaseMembers = config.getInt("base-members", 10);
+        cachedMembersPerLevel = config.getInt("members-per-level", 5);
+        cachedMaxOfficers = config.getInt("max-officers", 3);
+        cachedDefaultTagColor = config.getString("default-tag-color", "&f");
+    }
+
+    public int getMaxLevel() { return cachedMaxLevel; }
+    public int getMembersPerLevel() { return cachedMembersPerLevel; }
+    public int getBaseMembers() { return cachedBaseMembers; }
     public int getMinNameLength() { return config.getInt("min-name-length", 3); }
     public int getMaxNameLength() { return config.getInt("max-name-length", 16); }
     public int getMaxTagLength() { return config.getInt("max-tag-length", 4); }
-    public String getDefaultTagColor() { return config.getString("default-tag-color", "&f"); }
+    public String getDefaultTagColor() { return cachedDefaultTagColor; }
     public String getNameRegex() { return config.getString("name-regex", "[a-zA-Z0-9_]+"); }
     public List<String> getBannedNames() { return config.getStringList("banned-names"); }
     public List<String> getAllowedTagColors() { return config.getStringList("allowed-tag-colors"); }
@@ -27,14 +47,12 @@ public class GuildConfig extends SimpleFileConfig
     public long getKickCooldown() { return config.getLong("kick-cooldown", 30L); }
     public long getRenameCooldown() { return config.getLong("rename-cooldown", 3600L); }
     public long getTagChangeCooldown() { return config.getLong("tag-change-cooldown", 3600L); }
-    public int getMaxOfficers() { return config.getInt("max-officers", 3); }
+    public int getMaxOfficers() { return cachedMaxOfficers; }
     public boolean isAllowSelfDemote() { return config.getBoolean("allow-self-demote", false); }
     public int getAutoKickInactiveDays() { return config.getInt("auto-kick-inactive-days", 0); }
     public int getAutoDormantDays() { return config.getInt("auto-dormant-days", 0); }
 
-    /** 公会聊天格式（占位符: {tag_color} {tag} {player} {message}） */
     public String getChatFormat() { return config.getString("chat.format", "&6[公会] &f[{tag}] {player}: {message}"); }
 
-    /** 管理频道格式（占位符: {player} {message}） */
     public String getOfficerChatFormat() { return config.getString("chat.officer-format", "&9[管理] &f{player}: {message}"); }
 }
