@@ -16,6 +16,11 @@ public class GuildShopGUI
 {
     public static void openShopGUI(GuildPlugin plugin, Player player, Guild guild)
     {
+        if (!plugin.getFeatureConfig().isShopEnabled())
+        {
+            player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+            return;
+        }
         ShopConfig shopConfig = plugin.getShopConfig();
         if (shopConfig == null || !shopConfig.isEnabled())
         {

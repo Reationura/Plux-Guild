@@ -44,6 +44,13 @@ public class GuildManager
 
     private final Set<Guild> queuedSaves = Collections.newSetFromMap(new ConcurrentHashMap<Guild, Boolean>());
     private final AtomicBoolean saveRunning = new AtomicBoolean(false);
+    private final Object drainLock = new Object();
+    private final Set<UUID> dirtyCurrency = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> dirtySettings = ConcurrentHashMap.newKeySet();
+    private final List<Integer> taskIds = Collections.synchronizedList(new ArrayList<>());
+    private volatile long cachedWeekendDay = -1L;
+    private volatile boolean cachedWeekend = false;
+    private volatile long lastInterestDay = -1L;
 
     private final Map<UUID, Long> joinCooldownUntil = new ConcurrentHashMap<>();
     private final Map<UUID, Long> inviteCooldownUntil = new ConcurrentHashMap<>();
@@ -60,6 +67,129 @@ public class GuildManager
         startSaveQueue();
         startInviteCleanup();
         startInactiveKickTask();
+        startDirtyFlush();
+        startInterestTask();
+    }
+
+    private void startInterestTask()
+    {
+        int id = plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, this::runInterestCheck, 1200L, 1200L).getTaskId();
+        taskIds.add(id);
+    }
+
+    private void runInterestCheck()
+    {
+        if (plugin.getFeatureConfig() == null || !plugin.getFeatureConfig().isBankEnabled()) return;
+        com.guild.config.BankConfig cfg = plugin.getBankConfig();
+        if (cfg == null || !cfg.isInterestEnabled()) return;
+        long today = java.time.LocalDate.now().toEpochDay();
+        if (lastInterestDay == today) return;
+        java.time.LocalTime target;
+        try
+        {
+            target = java.time.LocalTime.parse(cfg.getInterestTime().trim());
+        }
+        catch (Exception e)
+        {
+            target = java.time.LocalTime.of(4, 0);
+        }
+        if (java.time.LocalTime.now().isBefore(target)) return;
+        double rate = cfg.getInterestRate();
+        if (rate <= 0.0) return;
+        long cap = cfg.getMaxInterest();
+        int paid = 0;
+        for (Guild guild : guilds.values())
+        {
+            long balance = guild.getBank().getBalance();
+            if (balance <= 0L) continue;
+            long interest = (long) Math.floor(balance * rate);
+            if (interest <= 0L) continue;
+            if (cap > 0L && interest > cap) interest = cap;
+            if (guild.getBank().deposit(interest))
+            {
+                guild.getBank().addDepositRecord("利息", interest);
+                logActivity(guild, "INTEREST", null, "银行利息 +" + interest);
+                scheduleSave(guild, true);
+                paid++;
+            }
+        }
+        lastInterestDay = today;
+        if (paid > 0)
+        {
+            plugin.getLogger().info("已为 " + paid + " 个公会发放银行利息");
+        }
+    }
+
+    public void logActivity(Guild guild, String type, UUID actorUuid, String detail)
+    {
+        if (guild == null) return;
+        if (plugin.getGuildConfig() == null || !plugin.getGuildConfig().isActivityLogEnabled()) return;
+        String actor = actorUuid == null ? "系统" : getPlayerNameCached(actorUuid);
+        final GuildLogEntry entry = new GuildLogEntry(System.currentTimeMillis(), type, actor, detail);
+        guild.addLog(entry, plugin.getGuildConfig().getActivityLogMaxRecords());
+        final String guildName = guild.getName();
+        try
+        {
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> plugin.getDatabaseManager().insertGuildLog(guildName, entry));
+        }
+        catch (IllegalStateException ignored)
+        {
+        }
+    }
+
+    private void startDirtyFlush()
+    {
+        int id = plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, this::flushDirtyData, 100L, 100L).getTaskId();
+        taskIds.add(id);
+    }
+
+    private void flushDirtyData()
+    {
+        if (plugin.getDatabaseManager() == null) return;
+        Iterator<UUID> currencyIt = dirtyCurrency.iterator();
+        while (currencyIt.hasNext())
+        {
+            UUID uuid = currencyIt.next();
+            currencyIt.remove();
+            Long balance = playerGuildCurrency.get(uuid);
+            if (balance == null) continue;
+            try
+            {
+                plugin.getDatabaseManager().savePlayerCurrency(uuid, balance);
+            }
+            catch (Exception e)
+            {
+                plugin.getLogger().warning("Failed to save guild currency for " + uuid + ": " + e.getMessage());
+            }
+        }
+        Iterator<UUID> settingsIt = dirtySettings.iterator();
+        while (settingsIt.hasNext())
+        {
+            UUID uuid = settingsIt.next();
+            settingsIt.remove();
+            PlayerSettings settings = playerSettings.get(uuid);
+            if (settings == null) continue;
+            try
+            {
+                plugin.getDatabaseManager().savePlayerSettings(uuid, settings.isAllowInvites(), settings.isNotifyOnlineStatus());
+            }
+            catch (Exception e)
+            {
+                plugin.getLogger().warning("Failed to save player settings for " + uuid + ": " + e.getMessage());
+            }
+        }
+    }
+
+    public void cancelTasks()
+    {
+        synchronized (taskIds)
+        {
+            for (Integer id : taskIds)
+            {
+                plugin.getServer().getScheduler().cancelTask(id);
+            }
+            taskIds.clear();
+        }
     }
 
     private void startInactiveKickTask()
@@ -68,7 +198,7 @@ public class GuildManager
         final int days = plugin.getGuildConfig().getAutoKickInactiveDays();
         if (days <= 0) return;
         final long threshold = days * 86400000L;
-        plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () ->
+        int taskId = plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () ->
         {
             long now = System.currentTimeMillis();
             int removed = 0;
@@ -84,18 +214,25 @@ public class GuildManager
                     guild.removeMember(memberUuid);
                     playerGuilds.remove(memberUuid);
                     removed++;
-                    scheduleSave(guild);
+                    scheduleSave(guild, true);
+                    logActivity(guild, "KICK_INACTIVE", null, "自动踢出不活跃成员 " + getPlayerNameCached(memberUuid));
                 }
             }
             if (removed > 0)
             {
                 plugin.getLogger().info("Auto-kicked " + removed + " inactive member(s) (inactive over " + days + " days)");
             }
-        }, 12000L, 72000L);
+        }, 12000L, 72000L).getTaskId();
+        taskIds.add(taskId);
     }
 
     public String getPlayerNameCached(UUID uuid)
     {
+        com.guild.cache.PlayerNameCache cache = plugin.getPlayerNameCache();
+        if (cache != null)
+        {
+            return cache.getPlayerName(uuid);
+        }
         String cached = playerNameCache.get(uuid);
         if (cached != null)
         {
@@ -125,7 +262,7 @@ public class GuildManager
 
     private void startSaveQueue()
     {
-        plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () ->
+        int taskId = plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () ->
         {
             if (saveRunning.compareAndSet(false, true))
             {
@@ -138,58 +275,89 @@ public class GuildManager
                     saveRunning.set(false);
                 }
             }
-        }, 100L, 200L);
+        }, 100L, 200L).getTaskId();
+        taskIds.add(taskId);
     }
 
     private void drainSaveQueue()
     {
-        String[] rename;
-        while ((rename = pendingRenames.poll()) != null)
+        synchronized (drainLock)
         {
-            try
+            String[] rename;
+            while ((rename = pendingRenames.poll()) != null)
             {
-                plugin.getDatabaseManager().migrateGuildName(rename[0], rename[1]);
+                try
+                {
+                    plugin.getDatabaseManager().migrateGuildName(rename[0], rename[1]);
+                }
+                catch (Exception e)
+                {
+                    plugin.getLogger().warning("Failed to migrate guild name " + rename[0] + " -> " + rename[1] + ": " + e.getMessage());
+                }
             }
-            catch (Exception e)
+            Guild guild;
+            while ((guild = pendingSaves.poll()) != null)
             {
-                plugin.getLogger().warning("Failed to migrate guild name " + rename[0] + " -> " + rename[1] + ": " + e.getMessage());
+                queuedSaves.remove(guild);
+                try
+                {
+                    plugin.getDatabaseManager().saveGuild(guild);
+                }
+                catch (Exception e)
+                {
+                    plugin.getLogger().warning("Failed to save guild " + guild.getName() + ": " + e.getMessage());
+                }
             }
-        }
-        Guild guild;
-        while ((guild = pendingSaves.poll()) != null)
-        {
-            queuedSaves.remove(guild);
-            try
+            String guildName;
+            while ((guildName = pendingDeletes.poll()) != null)
             {
-                plugin.getDatabaseManager().saveGuild(guild);
-            }
-            catch (Exception e)
-            {
-                plugin.getLogger().warning("Failed to save guild " + guild.getName() + ": " + e.getMessage());
-            }
-        }
-        String guildName;
-        while ((guildName = pendingDeletes.poll()) != null)
-        {
-            try
-            {
-                plugin.getDatabaseManager().deleteGuild(guildName);
-            }
-            catch (Exception e)
-            {
-                plugin.getLogger().warning("Failed to delete guild " + guildName + ": " + e.getMessage());
+                try
+                {
+                    plugin.getDatabaseManager().deleteGuild(guildName);
+                }
+                catch (Exception e)
+                {
+                    plugin.getLogger().warning("Failed to delete guild " + guildName + ": " + e.getMessage());
+                }
             }
         }
     }
 
     public void shutdown()
     {
-
         for (Guild guild : guilds.values())
         {
-            scheduleSave(guild);
+            scheduleSave(guild, true);
         }
         drainSaveQueue();
+        flushDirtyData();
+    }
+
+    public void prepareReload()
+    {
+        drainSaveQueue();
+        flushDirtyData();
+        guilds.clear();
+        guildsByTag.clear();
+        playerGuilds.clear();
+        playerGuildCurrency.clear();
+        playerSettings.clear();
+        requests.clear();
+        invites.clear();
+        dirtyCurrency.clear();
+        dirtySettings.clear();
+        queuedSaves.clear();
+        joinCooldownUntil.clear();
+        inviteCooldownUntil.clear();
+        disbandCooldownUntil.clear();
+        promoteCooldownUntil.clear();
+        demoteCooldownUntil.clear();
+        kickCooldownUntil.clear();
+        renameCooldownUntil.clear();
+        tagCooldownUntil.clear();
+        dailyBankUsage.clear();
+        lastInterestDay = -1L;
+        cachedWeekendDay = -1L;
     }
 
     public void deleteGuildData(String guildName)
@@ -201,10 +369,14 @@ public class GuildManager
 
     private void scheduleSave(Guild guild)
     {
+        scheduleSave(guild, false);
+    }
+
+    private void scheduleSave(Guild guild, boolean force)
+    {
         if (guild == null) return;
-
+        if (!force && plugin.getFeatureConfig() != null && !plugin.getFeatureConfig().isAutoSaveEnabled()) return;
         if (guilds.get(guild.getName().toLowerCase()) != guild) return;
-
         if (!queuedSaves.add(guild)) return;
         pendingSaves.offer(guild);
     }
@@ -250,7 +422,7 @@ public class GuildManager
 
     private void startInviteCleanup()
     {
-        plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () ->
+        int taskId = plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () ->
         {
             long now = System.currentTimeMillis();
             invites.entrySet().removeIf(entry -> now - entry.getValue().getInviteTime() > INVITE_EXPIRE_TIME);
@@ -267,24 +439,37 @@ public class GuildManager
             promoteCooldownUntil.entrySet().removeIf(entry -> entry.getValue() <= now);
             demoteCooldownUntil.entrySet().removeIf(entry -> entry.getValue() <= now);
             kickCooldownUntil.entrySet().removeIf(entry -> entry.getValue() <= now);
+            renameCooldownUntil.entrySet().removeIf(entry -> entry.getValue() <= now);
+            tagCooldownUntil.entrySet().removeIf(entry -> entry.getValue() <= now);
             long today = java.time.LocalDate.now().toEpochDay();
             dailyBankUsage.entrySet().removeIf(entry -> entry.getValue()[0] != today);
-        }, 60000L, 60000L);
+        }, 60000L, 60000L).getTaskId();
+        taskIds.add(taskId);
     }
 
     public Guild createGuild(String name, Player player)
     {
+        return createGuild(name, player, null);
+    }
+
+    public Guild createGuild(String name, Player player, String tag)
+    {
         if (!player.hasPermission("guild.create"))
         {
-            player.sendMessage(ChatColor.RED + "你没有创建公会的权限");
+            player.sendMessage(plugin.getMessage("guild.no-permission"));
+            return null;
+        }
+        if (!isValidGuildName(name))
+        {
+            player.sendMessage(plugin.getMessage("guild.name-chars-invalid"));
             return null;
         }
 
-        GuildCreateEvent createEvent = new GuildCreateEvent(player, name, null);
+        GuildCreateEvent createEvent = new GuildCreateEvent(player, name, tag);
         Bukkit.getPluginManager().callEvent(createEvent);
         if (createEvent.isCancelled()) return null;
         name = createEvent.getGuildName();
-        if (name == null || name.trim().isEmpty()) return null;
+        if (!isValidGuildName(name)) return null;
         String key = name.toLowerCase();
         if (guilds.containsKey(key)) return null;
         if (playerGuilds.containsKey(player.getUniqueId())) return null;
@@ -308,16 +493,54 @@ public class GuildManager
             }
         }
         Guild guild = new Guild(name, player.getUniqueId(), plugin);
-
-        if (!createEvent.getGuildTag().isEmpty())
+        String eventTag = createEvent.getGuildTag();
+        if (eventTag != null && !eventTag.trim().isEmpty())
         {
-            guild.setTag(createEvent.getGuildTag());
+            String maxTag = sanitizeTag(eventTag);
+            if (!maxTag.isEmpty()) guild.setTag(maxTag);
         }
         guilds.put(key, guild);
         indexTag(guild);
         playerGuilds.put(player.getUniqueId(), key);
-        scheduleSave(guild);
+        scheduleSave(guild, true);
+        logActivity(guild, "CREATE", player.getUniqueId(), "创建公会");
         return guild;
+    }
+
+    public boolean isValidGuildName(String name)
+    {
+        if (name == null) return false;
+        String trimmed = name.trim();
+        if (trimmed.isEmpty()) return false;
+        com.guild.config.GuildConfig cfg = plugin.getGuildConfig();
+        int min = cfg.getMinNameLength();
+        int max = cfg.getMaxNameLength();
+        if (trimmed.length() < min || trimmed.length() > max) return false;
+        String regex = cfg.getNameRegex();
+        if (regex != null && !regex.isEmpty())
+        {
+            try
+            {
+                if (!trimmed.matches(regex)) return false;
+            }
+            catch (Exception ignored)
+            {
+            }
+        }
+        for (String banned : cfg.getBannedNames())
+        {
+            if (banned != null && !banned.isEmpty() && trimmed.toLowerCase().contains(banned.toLowerCase())) return false;
+        }
+        return true;
+    }
+
+    private String sanitizeTag(String tag)
+    {
+        if (tag == null) return "";
+        String clean = tag.replace("&", "").replace("\u00a7", "").trim();
+        int maxLen = plugin.getGuildConfig().getMaxTagLength();
+        if (clean.length() > maxLen) clean = clean.substring(0, maxLen);
+        return clean;
     }
 
     private void indexTag(Guild guild)
@@ -336,14 +559,17 @@ public class GuildManager
 
     public boolean renameGuild(String oldName, String newName, UUID operatorUuid)
     {
+        if (oldName == null) return false;
         String oldKey = oldName.toLowerCase();
         Guild guild = guilds.get(oldKey);
         if (guild == null) return false;
         if (!guild.getOwner().equals(operatorUuid)) return false;
-        String safeName = newName == null ? "" : newName.replace("&", "").replace("\u00a7", "");
-        if (safeName.isEmpty()) return false;
+        String safeName = newName == null ? "" : newName.replace("&", "").replace("\u00a7", "").trim();
+        if (!isValidGuildName(safeName)) return false;
         String newKey = safeName.toLowerCase();
-        if (guilds.containsKey(newKey)) return false;
+        Guild occupied = guilds.get(newKey);
+        if (occupied != null && occupied != guild) return false;
+        if (safeName.equals(guild.getName())) return false;
         String storedOldName = guild.getName();
 
         long renameLeft = getRenameCooldownRemaining(guild);
@@ -367,6 +593,14 @@ public class GuildManager
         {
             requests.put(newKey, pendingRequests);
         }
+        for (Map.Entry<UUID, GuildInvite> entry : invites.entrySet())
+        {
+            GuildInvite inv = entry.getValue();
+            if (inv.getGuildName().equalsIgnoreCase(oldKey))
+            {
+                entry.setValue(new GuildInvite(newKey, inv.getInviterUuid(), inv.getTargetUuid(), inv.getTargetName()));
+            }
+        }
 
         pendingRenames.offer(new String[]
         { storedOldName, safeName });
@@ -376,13 +610,17 @@ public class GuildManager
         {
             renameCooldownUntil.put(guild, System.currentTimeMillis() + renameCooldown * 1000L);
         }
-        scheduleSave(guild);
+        scheduleSave(guild, true);
+        logActivity(guild, "RENAME", operatorUuid, storedOldName + " -> " + safeName);
         return true;
     }
 
     public int changeTag(Guild guild, String tag, UUID operatorUuid)
     {
         if (guild == null || !guild.hasPermission(operatorUuid, "settings")) return 1;
+        if (!plugin.getFeatureConfig().isTagEnabled()) return 3;
+        String sanitized = sanitizeTag(tag);
+        if (sanitized.isEmpty()) return 4;
         long left = getTagCooldownRemaining(guild);
         if (left > 0L)
         {
@@ -391,7 +629,7 @@ public class GuildManager
             return 2;
         }
         unindexTag(guild);
-        guild.setTag(tag);
+        guild.setTag(sanitized);
         indexTag(guild);
         long cooldown = plugin.getGuildConfig().getTagChangeCooldown();
         if (cooldown > 0L)
@@ -399,11 +637,53 @@ public class GuildManager
             tagCooldownUntil.put(guild, System.currentTimeMillis() + cooldown * 1000L);
         }
         scheduleSave(guild);
+        logActivity(guild, "TAG", operatorUuid, "标签修改为 " + sanitized);
         return 0;
+    }
+
+    public int changeTagColor(Guild guild, String color, UUID operatorUuid)
+    {
+        if (guild == null || !guild.hasPermission(operatorUuid, "settings")) return 1;
+        if (!plugin.getFeatureConfig().isTagEnabled()) return 3;
+        if (color == null) return 4;
+        String normalized = color.startsWith("&") ? color.toLowerCase() : ("&" + color).toLowerCase();
+        if (normalized.length() != 2) return 4;
+        char code = normalized.charAt(1);
+        if (!"0123456789abcdefklmnor".contains(String.valueOf(code))) return 4;
+        List<String> allowed = plugin.getGuildConfig().getAllowedTagColors();
+        if (allowed != null && !allowed.isEmpty())
+        {
+            boolean ok = false;
+            for (String entry : allowed)
+            {
+                if (entry == null) continue;
+                String trimmed = entry.trim().toLowerCase();
+                if (trimmed.equals(normalized) || trimmed.equals(String.valueOf(code))) { ok = true; break; }
+            }
+            if (!ok) return 4;
+        }
+        guild.setTagColor(normalized);
+        scheduleSave(guild);
+        logActivity(guild, "TAG_COLOR", operatorUuid, "标签颜色修改为 " + normalized);
+        return 0;
+    }
+
+    public boolean setMotd(Guild guild, String motd, UUID operatorUuid)
+    {
+        if (guild == null || !guild.hasPermission(operatorUuid, "settings")) return false;
+        if (!plugin.getFeatureConfig().isMotdEnabled()) return false;
+        if (motd == null) return false;
+        String clean = motd.replace("\u00a7", "&").trim();
+        if (clean.length() > plugin.getGuildConfig().getMaxMotdLength()) return false;
+        guild.setMotd(clean);
+        scheduleSave(guild);
+        logActivity(guild, "MOTD", operatorUuid, clean.isEmpty() ? "清空公告" : "更新公告");
+        return true;
     }
 
     public boolean disbandGuild(String name, UUID playerUuid)
     {
+        if (name == null) return false;
         String key = name.toLowerCase();
         Guild guild = guilds.get(key);
         if (guild == null) return false;
@@ -427,8 +707,27 @@ public class GuildManager
         final String guildName = guild.getName();
 
         deleteGuildData(guildName);
-        Bukkit.getPluginManager().callEvent(new GuildDisbandEvent(guildName, Bukkit.getOfflinePlayer(playerUuid)));
+        final GuildDisbandEvent event = new GuildDisbandEvent(guildName, Bukkit.getOfflinePlayer(playerUuid));
+        dispatchEvent(event);
         return true;
+    }
+
+    private void dispatchEvent(org.bukkit.event.Event event)
+    {
+        if (Bukkit.isPrimaryThread())
+        {
+            Bukkit.getPluginManager().callEvent(event);
+        }
+        else
+        {
+            try
+            {
+                Bukkit.getScheduler().runTask(plugin, () -> Bukkit.getPluginManager().callEvent(event));
+            }
+            catch (IllegalStateException ignored)
+            {
+            }
+        }
     }
 
     public Guild getGuild(String name)
@@ -461,6 +760,7 @@ public class GuildManager
 
     public boolean joinGuild(String name, Player player)
     {
+        if (name == null) return false;
         Guild guild = guilds.get(name.toLowerCase());
         if (guild == null || !guild.canAddMember()) return false;
 
@@ -477,9 +777,11 @@ public class GuildManager
         if (joinEvent.isCancelled()) return false;
         guild.addMember(player.getUniqueId(), GuildRole.MEMBER);
         playerGuilds.put(player.getUniqueId(), name.toLowerCase());
+        invites.remove(player.getUniqueId());
         clearJoinCooldown(player.getUniqueId());
         inviteCooldownUntil.remove(player.getUniqueId());
         scheduleSave(guild);
+        logActivity(guild, "JOIN", player.getUniqueId(), "加入公会");
         return true;
     }
 
@@ -501,6 +803,7 @@ public class GuildManager
 
         applyJoinCooldown(playerUuid);
         scheduleSave(guild);
+        logActivity(guild, "LEAVE", playerUuid, "离开公会");
         return true;
     }
 
@@ -549,6 +852,7 @@ public class GuildManager
             kickCooldownUntil.put(operatorUuid, System.currentTimeMillis() + kickCooldown * 1000L);
         }
         scheduleSave(guild);
+        logActivity(guild, "KICK", operatorUuid, "踢出 " + getPlayerNameCached(targetUuid));
         return true;
     }
 
@@ -577,8 +881,13 @@ public class GuildManager
             return false;
         }
         member.setRole(newRole);
-        promoteCooldownUntil.put(targetUuid, System.currentTimeMillis() + plugin.getGuildConfig().getPromoteCooldown() * 1000L);
+        long promoteCooldown = plugin.getGuildConfig().getPromoteCooldown();
+        if (promoteCooldown > 0L)
+        {
+            promoteCooldownUntil.put(targetUuid, System.currentTimeMillis() + promoteCooldown * 1000L);
+        }
         scheduleSave(guild);
+        logActivity(guild, "PROMOTE", operatorUuid, "提升 " + getPlayerNameCached(targetUuid) + " 为 " + newRole.name());
         return true;
     }
 
@@ -605,9 +914,21 @@ public class GuildManager
             if (operator != null) operator.sendMessage(plugin.getMessage("guild.self-demote"));
             return false;
         }
+        GuildMember operatorMember = guild.getMember(operatorUuid);
+        if (operatorMember != null && !guild.getOwner().equals(operatorUuid)
+            && member.getRole().getLevel() >= operatorMember.getRole().getLevel())
+        {
+            if (operator != null) operator.sendMessage(plugin.getMessage("error.cannot-demote-higher-role"));
+            return false;
+        }
         member.setRole(newRole);
-        demoteCooldownUntil.put(targetUuid, System.currentTimeMillis() + plugin.getGuildConfig().getDemoteCooldown() * 1000L);
+        long demoteCooldown = plugin.getGuildConfig().getDemoteCooldown();
+        if (demoteCooldown > 0L)
+        {
+            demoteCooldownUntil.put(targetUuid, System.currentTimeMillis() + demoteCooldown * 1000L);
+        }
         scheduleSave(guild);
+        logActivity(guild, "DEMOTE", operatorUuid, "降级 " + getPlayerNameCached(targetUuid) + " 为 " + newRole.name());
         return true;
     }
 
@@ -623,8 +944,10 @@ public class GuildManager
 
     public boolean transferOwnership(String guildName, UUID targetUuid, UUID ownerUuid)
     {
+        if (guildName == null) return false;
         Guild guild = guilds.get(guildName.toLowerCase());
         if (guild == null || !guild.getOwner().equals(ownerUuid)) return false;
+        if (targetUuid == null || targetUuid.equals(ownerUuid)) return false;
         GuildMember targetMember = guild.getMember(targetUuid);
         if (targetMember == null) return false;
         GuildMember ownerMember = guild.getMember(ownerUuid);
@@ -632,6 +955,7 @@ public class GuildManager
         targetMember.setRole(GuildRole.OWNER);
         guild.setOwner(targetUuid);
         scheduleSave(guild);
+        logActivity(guild, "TRANSFER", ownerUuid, "转让会长给 " + getPlayerNameCached(targetUuid));
         return true;
     }
 
@@ -697,8 +1021,10 @@ public class GuildManager
         }
         guild.addMember(playerUuid, GuildRole.MEMBER);
         playerGuilds.put(playerUuid, guildName.toLowerCase());
+        invites.remove(playerUuid);
         clearJoinCooldown(playerUuid);
         scheduleSave(guild);
+        logActivity(guild, "JOIN", playerUuid, "申请通过加入公会");
         return true;
     }
 
@@ -706,16 +1032,32 @@ public class GuildManager
     {
         Guild guild = getGuild(guildName);
         if (guild == null || !guild.hasPermission(inviterUuid, "invite")) return false;
-        if (!guild.canAddMember()) return false;
-        if (playerGuilds.containsKey(targetUuid)) return false;
+        Player inviter = Bukkit.getPlayer(inviterUuid);
+        if (!guild.canAddMember())
+        {
+            if (inviter != null) inviter.sendMessage(plugin.getMessage("guild.invite-full"));
+            return false;
+        }
+        if (playerGuilds.containsKey(targetUuid))
+        {
+            if (inviter != null) inviter.sendMessage(plugin.getMessage("guild.invite-already-in-guild"));
+            return false;
+        }
         PlayerSettings targetSettings = playerSettings.get(targetUuid);
-        if (targetSettings != null && !targetSettings.isAllowInvites()) return false;
-        if (invites.containsKey(targetUuid)) return false;
+        if (targetSettings != null && !targetSettings.isAllowInvites())
+        {
+            if (inviter != null) inviter.sendMessage(plugin.getMessage("guild.invite-disabled"));
+            return false;
+        }
+        if (invites.containsKey(targetUuid))
+        {
+            if (inviter != null) inviter.sendMessage(plugin.getMessage("guild.invite-pending"));
+            return false;
+        }
 
         long left = remainingSeconds(inviteCooldownUntil.get(targetUuid));
         if (left > 0L)
         {
-            Player inviter = Bukkit.getPlayer(inviterUuid);
             if (inviter != null)
             {
                 inviter.sendMessage(plugin.getMessage("guild.cooldown-invite", "%seconds%", String.valueOf(left))
@@ -758,6 +1100,7 @@ public class GuildManager
         playerGuilds.put(playerUuid, invite.getGuildName());
         clearJoinCooldown(playerUuid);
         scheduleSave(guild);
+        logActivity(guild, "JOIN", playerUuid, "接受邀请加入公会");
         return true;
     }
 
@@ -787,18 +1130,20 @@ public class GuildManager
     public void addExperience(UUID playerUuid, long amount)
     {
         if (amount <= 0) return;
+        if (!plugin.getFeatureConfig().isExperienceEnabled() || !plugin.getFeatureConfig().isLevelEnabled()) return;
         String guildName = playerGuilds.get(playerUuid);
         if (guildName == null) return;
         Guild guild = guilds.get(guildName);
         if (guild == null) return;
         long finalAmount = amount;
 
-        double multiplier = plugin.getExperienceConfig().getWeekendMultiplier();
-        Calendar calendar = Calendar.getInstance();
-        int dayOfWeek = calendar.get(Calendar.DAY_OF_WEEK);
-        if ((dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY) && multiplier > 1.0)
+        if (isWeekend())
         {
-            finalAmount = (long) (finalAmount * multiplier);
+            double multiplier = plugin.getExperienceConfig().getWeekendMultiplier();
+            if (multiplier > 1.0)
+            {
+                finalAmount = (long) (finalAmount * multiplier);
+            }
         }
         double holidayMultiplier = plugin.getExperienceConfig().getHolidayMultiplier();
         if (holidayMultiplier != 1.0)
@@ -832,6 +1177,18 @@ public class GuildManager
             }
         }
         scheduleSave(guild);
+    }
+
+    private boolean isWeekend()
+    {
+        long today = java.time.LocalDate.now().toEpochDay();
+        if (today != cachedWeekendDay)
+        {
+            java.time.DayOfWeek day = java.time.LocalDate.now().getDayOfWeek();
+            cachedWeekend = day == java.time.DayOfWeek.SATURDAY || day == java.time.DayOfWeek.SUNDAY;
+            cachedWeekendDay = today;
+        }
+        return cachedWeekend;
     }
 
     public long getGuildBalance(String guildName)
@@ -898,11 +1255,13 @@ public class GuildManager
     public boolean depositToBank(String guildName, UUID playerUuid, long amount)
     {
         if (amount <= 0L) return false;
+        if (!plugin.getFeatureConfig().isBankEnabled()) return false;
         Guild guild = getGuild(guildName);
         if (guild == null || !guild.isMember(playerUuid)) return false;
         com.guild.config.BankConfig bankConfig = plugin.getBankConfig();
+        if (bankConfig == null) return false;
 
-        if (bankConfig != null && !hasRequiredBankRole(guild, playerUuid, bankConfig.getDepositPermission())) return false;
+        if (!hasRequiredBankRole(guild, playerUuid, bankConfig.getDepositPermission())) return false;
 
         long maxDeposit = bankConfig.getMaxDeposit();
         if (maxDeposit > 0 && amount > maxDeposit) return false;
@@ -935,17 +1294,20 @@ public class GuildManager
         guild.getBank().addDepositRecord(getPlayerNameCached(playerUuid), net);
         logLargeTransaction(bankConfig, playerUuid, guild.getName(), "DEPOSIT", amount, net);
         scheduleSave(guild);
+        logActivity(guild, "BANK_DEPOSIT", playerUuid, "存入 " + net);
         return true;
     }
 
     public boolean withdrawFromBank(String guildName, UUID playerUuid, long amount)
     {
         if (amount <= 0L) return false;
+        if (!plugin.getFeatureConfig().isBankEnabled()) return false;
         Guild guild = getGuild(guildName);
         if (guild == null || !guild.isMember(playerUuid) || !guild.hasPermission(playerUuid, "withdraw")) return false;
         com.guild.config.BankConfig bankConfig = plugin.getBankConfig();
+        if (bankConfig == null) return false;
 
-        if (bankConfig != null && !hasRequiredBankRole(guild, playerUuid, bankConfig.getWithdrawPermission())) return false;
+        if (!hasRequiredBankRole(guild, playerUuid, bankConfig.getWithdrawPermission())) return false;
 
         long maxWithdraw = bankConfig.getMaxWithdraw();
         if (maxWithdraw > 0 && amount > maxWithdraw) return false;
@@ -977,6 +1339,7 @@ public class GuildManager
         guild.getBank().addWithdrawRecord(getPlayerNameCached(playerUuid), amount);
         logLargeTransaction(bankConfig, playerUuid, guildName, "WITHDRAW", amount, net);
         scheduleSave(guild);
+        logActivity(guild, "BANK_WITHDRAW", playerUuid, "取出 " + amount);
         return true;
     }
 
@@ -1005,11 +1368,11 @@ public class GuildManager
             long next = base + amount;
             if (maxBalance > 0 && next > maxBalance)
             {
-                next = maxBalance;
+                next = Math.max(base, maxBalance);
             }
             return next;
         });
-        savePlayerCurrencyAsync(playerUuid);
+        markCurrencyDirty(playerUuid);
         return true;
     }
 
@@ -1023,7 +1386,7 @@ public class GuildManager
             if (cur < amount) return false;
             if (playerGuildCurrency.replace(playerUuid, cur, cur - amount)) break;
         }
-        savePlayerCurrencyAsync(playerUuid);
+        markCurrencyDirty(playerUuid);
         return true;
     }
 
@@ -1031,22 +1394,13 @@ public class GuildManager
     {
         if (amount < 0L) return false;
         playerGuildCurrency.put(playerUuid, amount);
-        savePlayerCurrencyAsync(playerUuid);
+        markCurrencyDirty(playerUuid);
         return true;
     }
 
-    private void savePlayerCurrencyAsync(UUID playerUuid)
+    private void markCurrencyDirty(UUID playerUuid)
     {
-        long balance = playerGuildCurrency.getOrDefault(playerUuid, 0L);
-        try
-        {
-            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () ->
-                plugin.getDatabaseManager().savePlayerCurrency(playerUuid, balance));
-        }
-        catch (IllegalStateException ignored)
-        {
-
-        }
+        dirtyCurrency.add(playerUuid);
     }
 
     public void loadPlayerCurrencyBalances(Map<UUID, Long> balances)
@@ -1063,7 +1417,10 @@ public class GuildManager
             {
                 long initial = plugin.getCurrencyConfig().getInitialBalance();
                 long balance = plugin.getDatabaseManager().ensurePlayerCurrency(playerUuid, initial);
-                playerGuildCurrency.put(playerUuid, balance);
+                if (playerGuildCurrency.putIfAbsent(playerUuid, balance) != null)
+                {
+                    markCurrencyDirty(playerUuid);
+                }
             });
         }
         catch (IllegalStateException ignored)
@@ -1073,6 +1430,8 @@ public class GuildManager
 
     public boolean upgradeGuild(String guildName, UUID playerUuid)
     {
+        if (guildName == null) return false;
+        if (!plugin.getFeatureConfig().isLevelEnabled()) return false;
         Guild guild = guilds.get(guildName.toLowerCase());
 
         int maxLevel = plugin.getGuildConfig().getMaxLevel();
@@ -1083,32 +1442,36 @@ public class GuildManager
         int oldLevel = guild.getLevel();
         guild.setLevel(oldLevel + 1);
 
-        Bukkit.getPluginManager().callEvent(new GuildLevelUpEvent(guild.getName(), oldLevel, guild.getLevel()));
+        dispatchEvent(new GuildLevelUpEvent(guild.getName(), oldLevel, guild.getLevel()));
         scheduleSave(guild);
+        logActivity(guild, "UPGRADE", playerUuid, "公会升级 Lv." + oldLevel + " -> Lv." + guild.getLevel());
         return true;
     }
 
     public long getUpgradeCost(String guildName)
     {
-        Guild guild = guilds.get(guildName.toLowerCase());
+        Guild guild = getGuild(guildName);
         if (guild == null) return -1L;
         return plugin.getCurrencyConfig().getLevelUpCost(guild.getLevel());
     }
 
     public boolean addExperienceWithCurrency(String guildName, UUID playerUuid)
     {
+        if (guildName == null) return false;
+        if (!plugin.getFeatureConfig().isLevelEnabled()) return false;
         Guild guild = guilds.get(guildName.toLowerCase());
         if (guild == null || !guild.isMember(playerUuid)) return false;
         GuildCurrency.CurrencyType currencyType = plugin.getCurrencyConfig().getCurrencyType();
         long cost = plugin.getCurrencyConfig().getExperienceCost();
         int expAmount = plugin.getCurrencyConfig().getExperienceAmount();
-        if (!plugin.getGuildCurrency().withdraw(playerUuid, cost, currencyType)) return false;
+        if (expAmount <= 0 || !plugin.getGuildCurrency().withdraw(playerUuid, cost, currencyType)) return false;
         guild.addExperience(expAmount);
         GuildMember member = guild.getMember(playerUuid);
         if (member != null)
         {
             member.addContribution(expAmount);
         }
+        logActivity(guild, "EXP_BUY", playerUuid, "购买公会经验 +" + expAmount);
         scheduleSave(guild);
         return true;
     }
@@ -1122,7 +1485,7 @@ public class GuildManager
     {
         PlayerSettings settings = getPlayerSettings(playerUuid);
         settings.toggleInvites();
-        savePlayerSettingsAsync(playerUuid);
+        dirtySettings.add(playerUuid);
         return settings.isAllowInvites();
     }
 
@@ -1130,24 +1493,8 @@ public class GuildManager
     {
         PlayerSettings settings = getPlayerSettings(playerUuid);
         settings.toggleNotify();
-        savePlayerSettingsAsync(playerUuid);
+        dirtySettings.add(playerUuid);
         return settings.isNotifyOnlineStatus();
-    }
-
-    private void savePlayerSettingsAsync(UUID playerUuid)
-    {
-        PlayerSettings settings = playerSettings.get(playerUuid);
-        if (settings == null) return;
-        final boolean invites = settings.isAllowInvites();
-        final boolean notify = settings.isNotifyOnlineStatus();
-        try
-        {
-            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () ->
-                plugin.getDatabaseManager().savePlayerSettings(playerUuid, invites, notify));
-        }
-        catch (IllegalStateException ignored)
-        {
-        }
     }
 
     public void loadPlayerSettings(Map<UUID, boolean[]> data)

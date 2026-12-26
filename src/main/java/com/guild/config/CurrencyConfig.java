@@ -33,6 +33,17 @@ public class CurrencyConfig extends SimpleFileConfig
     public String getGuildCurrencyName() { return config.getString("display-names.guild_coin", "公会币"); }
     public String getVaultCurrencyName() { return config.getString("display-names.vault", "金币"); }
     public String getPlayerPointsCurrencyName() { return config.getString("display-names.playerpoints", "积分"); }
+
+    public String getCurrencyDisplayName(GuildCurrency.CurrencyType type)
+    {
+        if (type == null) return getGuildCurrencyName();
+        switch (type)
+        {
+            case VAULT: return getVaultCurrencyName();
+            case PLAYER_POINTS: return getPlayerPointsCurrencyName();
+            default: return getGuildCurrencyName();
+        }
+    }
     public long getInitialBalance() { return config.getLong("initial-balance", 0L); }
     public long getMaxBalance() { return config.getLong("max-balance", 0L); }
     public long getCreateCost() { return config.getLong("create.cost", 0L); }

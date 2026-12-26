@@ -9,7 +9,7 @@ plugin.enabled: Guild 插件已启用!
 plugin.disabling: 正在禁用 Guild
 plugin.disabled: Guild 插件已禁用!
 plugin.author: "作者: Reationura(ya_xzer21145)"
-plugin.version: v3.0.4
+plugin.version: v3.1.3
 message.prefix: "&8[&6公会&8] &r"
 update.available: "&e[Guild] &a发现新版本 &f%latest% &7(当前 %current%)&a，请及时更新！"
 
@@ -107,3 +107,15 @@ gui.item.upgrade: "&a升级公会"
 gui.item.buy-exp: "&b购买经验"
 gui.item.deposit: "&a存入资金"
 gui.item.withdraw: "&c取出资金"
+
+guild.feature-disabled: "&c该功能已被服务器关闭"
+guild.invite-full: "&c公会成员已满，无法邀请"
+guild.invite-already-in-guild: "&c该玩家已在其他公会中"
+guild.invite-disabled: "&c该玩家已关闭公会邀请"
+guild.invite-pending: "&c该玩家已有待处理的邀请"
+guild.tag-color-invalid: "&c该标签颜色不在允许范围内"
+guild.tag-color-updated: "&a标签颜色已更新为: &e%color%"
+guild.settings-invalid: "&c设置值无效，请输入 true 或 false"
+guild.create-failed: "&c创建公会失败"
+error.cannot-transfer-self: "&c不能将会长转让给自己"
+guild.request-sent: "&a已向公会 [%name%] 发送加入申请"

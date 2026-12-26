@@ -25,6 +25,11 @@ public class GuildChatCommand implements CommandExecutor
             return true;
         }
         Player player = (Player)commandSender;
+        if (!plugin.getFeatureConfig().isChatEnabled())
+        {
+            player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+            return true;
+        }
         if (stringArray.length == 0)
         {
             player.sendMessage(ChatColor.RED + "\u7528\u6cd5: /guildchat <\u6d88\u606f>");

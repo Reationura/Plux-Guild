@@ -10,7 +10,7 @@ plugin.disabled: Guild plugin disabled!
 plugin.author: "Author: Reationura(ya_xzer21145)"
 message.prefix: "&8[&6Guild&8] &r"
 update.available: "&e[Guild] &aNew version &f%latest% &7(current %current%)&a is available!"
-plugin.version: v3.0.4
+plugin.version: v3.1.3
 
 guild.created: "&aSuccessfully created guild: %name%"
 guild.deleted: "&cGuild has been disbanded"
@@ -97,3 +97,15 @@ gui.item.upgrade: "&aUpgrade Guild"
 gui.item.buy-exp: "&bBuy Experience"
 gui.item.deposit: "&aDeposit Funds"
 gui.item.withdraw: "&cWithdraw Funds"
+
+guild.feature-disabled: "&cThis feature is disabled on this server"
+guild.invite-full: "&cGuild is full, cannot invite"
+guild.invite-already-in-guild: "&cThat player is already in a guild"
+guild.invite-disabled: "&cThat player has disabled guild invites"
+guild.invite-pending: "&cThat player already has a pending invite"
+guild.tag-color-invalid: "&cThat tag color is not allowed"
+guild.tag-color-updated: "&aTag color updated to: &e%color%"
+guild.settings-invalid: "&cInvalid value, please enter true or false"
+guild.create-failed: "&cFailed to create guild"
+error.cannot-transfer-self: "&cYou cannot transfer ownership to yourself"
+guild.request-sent: "&aJoin request sent to guild [%name%]"

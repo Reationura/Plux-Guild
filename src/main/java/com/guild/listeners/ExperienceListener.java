@@ -178,7 +178,7 @@ public class ExperienceListener implements Listener
         award(event.getPlayer(), T_SMELT, I_SMELT, () -> plugin.getExperienceConfig().getSmeltingExp());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onInventoryClick(InventoryClickEvent event)
     {
         if (!(event.getWhoClicked() instanceof Player)) return;
@@ -194,7 +194,8 @@ public class ExperienceListener implements Listener
 
         if ((typeName.contains("WORKBENCH") || typeName.contains("CRAFTING")) && rawSlot == 0)
         {
-            if (top.getItem(0) != null)
+            ItemStack result = top.getItem(0);
+            if (result != null && result.getType() != org.bukkit.Material.AIR)
             {
                 award(player, T_CRAFT, I_CRAFT, () -> plugin.getExperienceConfig().getCraftingExp());
             }
@@ -202,10 +203,13 @@ public class ExperienceListener implements Listener
         }
         if (isMerchantWindow(top))
         {
-
             if (rawSlot == 2)
             {
-                award(player, T_TRADE, I_TRADE, () -> plugin.getExperienceConfig().getTradingExp());
+                ItemStack result = top.getItem(2);
+                if (result != null && result.getType() != org.bukkit.Material.AIR)
+                {
+                    award(player, T_TRADE, I_TRADE, () -> plugin.getExperienceConfig().getTradingExp());
+                }
             }
             return;
         }
@@ -280,10 +284,7 @@ public class ExperienceListener implements Listener
         if (player == null) return;
         if (!plugin.getFeatureConfig().isExperienceEnabled()) return;
         UUID uuid = player.getUniqueId();
-
         if (!plugin.getGuildManager().isInGuild(uuid)) return;
-        long exp = expSupplier.getAsLong();
-        if (exp <= 0L) return;
         long now = System.currentTimeMillis();
         long[] stamps = lastAwardAt.get(uuid);
         if (stamps == null)
@@ -291,6 +292,9 @@ public class ExperienceListener implements Listener
             stamps = lastAwardAt.computeIfAbsent(uuid, k -> new long[TYPE_COUNT]);
         }
         if (intervalMs > 0L && now - stamps[type] < intervalMs) return;
+        refreshConfigCache();
+        long exp = expSupplier.getAsLong();
+        if (exp <= 0L) return;
         stamps[type] = now;
         plugin.getGuildManager().addExperience(uuid, exp);
     }

@@ -1,6 +1,7 @@
 com\guild\gui\GuildGUI$1.class
 com\guild\config\GUIConfig.class
 com\guild\guild\PlayerSettings.class
+com\guild\guild\GuildLogEntry.class
 com\guild\api\GuildAPICallback.class
 com\guild\listeners\PlayerListener.class
 com\guild\api\event\GuildLevelUpEvent.class
@@ -16,6 +17,7 @@ com\guild\gui\GuildBankGUI.class
 com\guild\guild\GuildMember.class
 com\guild\api\event\GuildJoinEvent.class
 com\guild\listeners\InventoryListener.class
+com\guild\gui\GuildMembersGUI.class
 com\guild\guild\Guild.class
 com\guild\api\v2\GuildApiV2Provider.class
 com\guild\listeners\InventoryListener$1.class
@@ -62,5 +64,6 @@ com\guild\api\GuildInviteInfo.class
 com\guild\cache\PlayerNameCache.class
 com\guild\api\event\GuildLeaveEvent.class
 com\guild\config\ShopConfig$ShopAction.class
+com\guild\config\CurrencyConfig$1.class
 com\guild\gui\GuildGUIHolder.class
 com\guild\utils\MessageUtils.class

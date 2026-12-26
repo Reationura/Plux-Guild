@@ -117,6 +117,10 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
             break;
             case "log": handleLog(player, subArgs);
             break;
+            case "version": handleVersion(player);
+            break;
+            case "checkupdate": handleCheckUpdate(player);
+            break;
             case "requests": handleRequests(player, subArgs);
             break;
             case "member": handleMember(player, subArgs);
@@ -173,6 +177,24 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
         }
     }
 
+    private UUID findMemberUuid(Guild guild, String name)
+    {
+        if (guild == null || name == null) return null;
+        Player online = Bukkit.getPlayerExact(name);
+        if (online != null && guild.isMember(online.getUniqueId())) return online.getUniqueId();
+        for (Map.Entry<UUID, GuildMember> entry : guild.getMembers().entrySet())
+        {
+            UUID uuid = entry.getKey();
+            GuildMember member = entry.getValue();
+            String cached = guildManager.getPlayerNameCached(uuid);
+            if (cached != null && cached.equalsIgnoreCase(name)) return uuid;
+            if (member.getNickname() != null && member.getNickname().equalsIgnoreCase(name)) return uuid;
+            Player p = Bukkit.getPlayer(uuid);
+            if (p != null && p.getName().equalsIgnoreCase(name)) return uuid;
+        }
+        return null;
+    }
+
     private void sendHelp(Player player)
     {
         player.sendMessage(ChatColor.GOLD + "--------------------公会---------------------");
@@ -191,6 +213,7 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
         player.sendMessage(ChatColor.WHITE + "/guild party" + ChatColor.GRAY + " - 向公会在线玩家发起组队邀请");
         player.sendMessage(ChatColor.WHITE + "/guild role help" + ChatColor.GRAY + " - 显示公会职位帮助");
         player.sendMessage(ChatColor.WHITE + "/guild log <页码>" + ChatColor.GRAY + " - 查看公会日志");
+        player.sendMessage(ChatColor.WHITE + "/guild version" + ChatColor.GRAY + " - 查看插件版本信息");
         player.sendMessage(ChatColor.WHITE + "/guild requests <页码>" + ChatColor.GRAY + " - 查看公会申请列表");
         player.sendMessage(ChatColor.WHITE + "/guild promote <玩家>" + ChatColor.GRAY + " - 提升公会成员职位");
         player.sendMessage(ChatColor.WHITE + "/guildofficerchat <聊天>" + ChatColor.GRAY + " - 发送聊天信息至公会管理频道");
@@ -220,6 +243,7 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
             player.sendMessage(ChatColor.WHITE + "/guild clxplev <公会>" + ChatColor.GRAY + " - 将公会等级和经验清0");
             player.sendMessage(ChatColor.WHITE + "/guild delete <公会>" + ChatColor.GRAY + " - 强制删除一个公会(需确认操作)");
             player.sendMessage(ChatColor.WHITE + "/guild delete confirm" + ChatColor.GRAY + " - 确认删除");
+            player.sendMessage(ChatColor.WHITE + "/guild checkupdate" + ChatColor.GRAY + " - 立即检查插件更新");
             player.sendMessage(ChatColor.WHITE + "/guild reload" + ChatColor.GRAY + " - 重载插件配置文件");
             player.sendMessage(ChatColor.WHITE + "/guild reload database" + ChatColor.GRAY + " - 重载数据库");
         }
@@ -278,20 +302,23 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
             }
         }
 
-        Guild guild = guildManager.createGuild(name, player);
+        Guild guild = guildManager.createGuild(name, player, tag.isEmpty() ? null : tag);
         if (guild == null)
         {
-            player.sendMessage(ChatColor.RED + "创建失败：公会名称已存在或货币不足");
+            if (guildManager.getGuild(name) != null)
+            {
+                player.sendMessage(plugin.getMessage("guild.name-exists"));
+            }
+            else
+            {
+                player.sendMessage(plugin.getMessage("guild.create-failed"));
+            }
             return;
         }
+        player.sendMessage(plugin.getMessage("guild.created").replace("%name%", guild.getName()));
         if (!tag.isEmpty())
         {
-            guild.setTag(tag);
-        }
-        player.sendMessage(ChatColor.GREEN + "成功创建公会: " + name);
-        if (!tag.isEmpty())
-        {
-            player.sendMessage(ChatColor.GREEN + "公会标签: " + tag);
+            player.sendMessage(plugin.getMessage("guild.tag-updated").replace("%tag%", guild.getTag()));
         }
     }
 
@@ -309,22 +336,27 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                             }
                             String name = args[1];
                             Guild guild = guildManager.getGuild(name);
-                            if (guild == null)
+                            if (guild == null || (!guild.isPublicGuild() && !player.hasPermission("guild.admin")))
                             {
-                                player.sendMessage(ChatColor.RED + "未找到公会");
+                                player.sendMessage(plugin.getMessage("guild.guild-not-found"));
                                 return;
                             }
-                            guildManager.addRequest(name, player.getUniqueId(), player.getDisplayName());
-                            player.sendMessage(ChatColor.GREEN + "已发送加入申请到公会: " + name);
+                            if (!guild.canAddMember())
+                            {
+                                player.sendMessage(plugin.getMessage("guild.invite-full"));
+                                return;
+                            }
+                            guildManager.addRequest(guild.getName(), player.getUniqueId(), player.getDisplayName());
+                            player.sendMessage(plugin.getMessage("guild.request-sent").replace("%name%", guild.getName()));
                             for (UUID memberUuid : guild.getMembers().keySet())
                             {
                                 Player onlineMember = Bukkit.getPlayer(memberUuid);
-                                if (onlineMember != null && onlineMember.isOnline())
-                                {
-                                    onlineMember.sendMessage(plugin.getMessage("guild.join-request") .replace("%player%", player.getDisplayName()) .replace("%name%", name));
-                                }}
-
+                                if (onlineMember == null || !onlineMember.isOnline()) continue;
+                                GuildMember gm = guild.getMember(memberUuid);
+                                if (gm == null || (gm.getRole() != GuildRole.OFFICER && gm.getRole() != GuildRole.OWNER)) continue;
+                                onlineMember.sendMessage(plugin.getMessage("guild.join-request").replace("%player%", player.getDisplayName()).replace("%name%", guild.getName()));
                             }
+                        }
 
                             private void handleLeave(Player player)
                             {
@@ -383,8 +415,12 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                     player.sendMessage(ChatColor.RED + "当前没有公会");
                                     return;
                                 }
+                                boolean admin = player.hasPermission("guild.admin");
                                 player.sendMessage(ChatColor.GOLD + "========== 公会列表 ==========");
-                                allGuilds.values().stream() .sorted(Comparator.comparingInt(Guild::getLevel).reversed()) .forEach(g -> player.sendMessage(ChatColor.YELLOW + g.getName() + ChatColor.GRAY + " [Lv." + g.getLevel() + "] " + ChatColor.WHITE + "(" + g.getMembers().size() + "人)"));
+                                allGuilds.values().stream()
+                                    .filter(g -> admin || g.isPublicGuild())
+                                    .sorted(Comparator.comparingInt(Guild::getLevel).reversed())
+                                    .forEach(g -> player.sendMessage(ChatColor.YELLOW + g.getName() + ChatColor.GRAY + " [Lv." + g.getLevel() + "] " + ChatColor.WHITE + "(" + g.getMembers().size() + "人)"));
                                 player.sendMessage(ChatColor.GOLD + "==================================");
                             }
 
@@ -438,14 +474,7 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                         target.sendMessage(ChatColor.GREEN + "你收到了来自公会 [" + guild.getName() + "] 的邀请！");
                                         target.sendMessage(ChatColor.YELLOW + "输入 /guild accept 接受邀请");
                                     }
-                                    else
-                                    {
-
-                                        if (guildManager.getInvite(target.getUniqueId()) != null)
-                                        {
-                                            player.sendMessage(ChatColor.RED + "该玩家已有待处理的邀请");
-                                        }
-                                    }}
+                                }
 
                                     private void handleAccept(Player player, String[] args)
                                     {
@@ -473,16 +502,44 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                             player.sendMessage(ChatColor.RED + "你没有权限批准申请");
                                             return;
                                         }
-                                        Player target = Bukkit.getPlayer(args[1]);
-                                        if (target == null)
+                                        UUID targetUuid = findMemberUuid(guild, args[1]);
+                                        if (targetUuid == null)
                                         {
-                                            player.sendMessage(ChatColor.RED + "玩家不在线");
+                                            GuildRequestLookup:
+                                            {
+                                                for (GuildManager.GuildRequest request : guildManager.getRequests(guild.getName()))
+                                                {
+                                                    if (request.getPlayerName() != null && ChatColor.stripColor(request.getPlayerName()).equalsIgnoreCase(args[1]))
+                                                    {
+                                                        targetUuid = request.getPlayerUuid();
+                                                        break GuildRequestLookup;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (targetUuid == null)
+                                        {
+                                            for (GuildManager.GuildRequest request : guildManager.getRequests(guild.getName()))
+                                            {
+                                                String reqName = guildManager.getPlayerNameCached(request.getPlayerUuid());
+                                                if (reqName.equalsIgnoreCase(args[1]))
+                                                {
+                                                    targetUuid = request.getPlayerUuid();
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if (targetUuid == null)
+                                        {
+                                            player.sendMessage(plugin.getMessage("guild.player-not-found"));
                                             return;
                                         }
-                                        if (guildManager.acceptRequest(guild.getName(), target.getUniqueId()))
+                                        String targetDisplay = guildManager.getPlayerNameCached(targetUuid);
+                                        if (guildManager.acceptRequest(guild.getName(), targetUuid))
                                         {
-                                            player.sendMessage(ChatColor.GREEN + "已批准 " + target.getDisplayName() + " 的加入申请");
-                                            target.sendMessage(ChatColor.GREEN + "你已被批准加入公会: " + guild.getName());
+                                            player.sendMessage(ChatColor.GREEN + "已批准 " + targetDisplay + " 的加入申请");
+                                            Player target = Bukkit.getPlayer(targetUuid);
+                                            if (target != null) target.sendMessage(ChatColor.GREEN + "你已被批准加入公会: " + guild.getName());
                                         }
                                         else
                                         {
@@ -513,21 +570,27 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                     player.sendMessage(ChatColor.RED + "你没有权限踢出成员");
                                                     return;
                                                 }
-                                                Player target = Bukkit.getPlayer(args[1]);
-                                                if (target == null)
+                                                UUID targetUuid = findMemberUuid(guild, args[1]);
+                                                if (targetUuid == null)
                                                 {
-                                                    player.sendMessage(ChatColor.RED + "玩家不在线");
+                                                    player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                     return;
                                                 }
                                                 String reason = args.length > 2 ? String.join(" ", Arrays.copyOfRange(args, 2, args.length)) : "无";
-                                                if (guildManager.kickMember(guild.getName(), target.getUniqueId(), player.getUniqueId()))
+                                                String targetDisplay = guildManager.getPlayerNameCached(targetUuid);
+                                                if (guildManager.kickMember(guild.getName(), targetUuid, player.getUniqueId()))
                                                 {
-                                                    player.sendMessage(ChatColor.GREEN + "已踢出 " + target.getDisplayName() + ": " + reason);
-                                                    target.sendMessage(ChatColor.RED + "你被从公会 [" + guild.getName() + "] 踢出。原因: " + reason);
+                                                    player.sendMessage(ChatColor.GREEN + "已踢出 " + targetDisplay + ": " + reason);
+                                                    Player target = Bukkit.getPlayer(targetUuid);
+                                                    if (target != null)
+                                                    {
+                                                        target.sendMessage(ChatColor.RED + "你被从公会 [" + guild.getName() + "] 踢出。原因: " + reason);
+                                                        com.guild.gui.GuildGUI.openGUI(plugin, target);
+                                                    }
                                                 }
                                                 else
                                                 {
-                                                    player.sendMessage(ChatColor.RED + "踢出失败");
+                                                    player.sendMessage(plugin.getMessage("error.cannot-kick-higher-role"));
                                                 }}
 
                                                 private void handlePromote(Player player, String[] args)
@@ -559,30 +622,35 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                         player.sendMessage(ChatColor.RED + "你没有权限执行此操作");
                                                         return;
                                                     }
-                                                    Player target = Bukkit.getPlayer(args[1]);
-                                                    if (target == null)
+                                                    UUID targetUuid = findMemberUuid(guild, args[1]);
+                                                    if (targetUuid == null)
                                                     {
-                                                        player.sendMessage(ChatColor.RED + "玩家不在线");
+                                                        player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                         return;
                                                     }
-                                                    boolean success = promote ? guildManager.promoteMember(guild.getName(), target.getUniqueId(), player.getUniqueId()) : guildManager.demoteMember(guild.getName(), target.getUniqueId(), player.getUniqueId());
+                                                    GuildMember targetMember = guild.getMember(targetUuid);
+                                                    String targetDisplay = guildManager.getPlayerNameCached(targetUuid);
+                                                    boolean success = promote ? guildManager.promoteMember(guild.getName(), targetUuid, player.getUniqueId()) : guildManager.demoteMember(guild.getName(), targetUuid, player.getUniqueId());
                                                     if (success)
                                                     {
-                                                        GuildMember member = guild.getMember(target.getUniqueId());
-                                                        player.sendMessage(ChatColor.GREEN + (promote ? "已提升" : "已降低") + " " + target.getDisplayName() + " 的职位至 " + member.getRole().getDisplayName());
-                                                        target.sendMessage(ChatColor.GREEN + "你的职位已被" + (promote ? "提升" : "降低") + " 至: " + member.getRole().getDisplayName());
+                                                        GuildMember member = guild.getMember(targetUuid);
+                                                        player.sendMessage(ChatColor.GREEN + (promote ? "已提升" : "已降低") + " " + targetDisplay + " 的职位至 " + member.getRole().getDisplayName());
+                                                        Player target = Bukkit.getPlayer(targetUuid);
+                                                        if (target != null) target.sendMessage(ChatColor.GREEN + "你的职位已被" + (promote ? "提升" : "降低") + " 至: " + member.getRole().getDisplayName());
                                                     }
                                                     else
                                                     {
-
-                                                        GuildMember targetMember = guild.getMember(target.getUniqueId());
                                                         if (targetMember == null)
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "该玩家不在你的公会中");
+                                                            player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                         }
-                                                        else if (promote ? targetMember.getRole() != GuildRole.MEMBER : targetMember.getRole() == GuildRole.MEMBER)
+                                                        else if (promote && (targetMember.getRole() == GuildRole.OFFICER || targetMember.getRole() == GuildRole.OWNER))
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "操作失败，目标可能已是最高/最低级别");
+                                                            player.sendMessage(ChatColor.RED + "操作失败，目标已是最高级别");
+                                                        }
+                                                        else if (!promote && targetMember.getRole() == GuildRole.MEMBER)
+                                                        {
+                                                            player.sendMessage(ChatColor.RED + "操作失败，目标已是最低级别");
                                                         }
                                                     }}
 
@@ -599,16 +667,23 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                             player.sendMessage(ChatColor.RED + "你不在任何公会中");
                                                             return;
                                                         }
-                                                        Player target = Bukkit.getPlayer(args[1]);
-                                                        if (target == null)
+                                                        UUID targetUuid = findMemberUuid(guild, args[1]);
+                                                        if (targetUuid == null)
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "玩家不在线");
+                                                            player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                             return;
                                                         }
-                                                        if (guildManager.transferOwnership(guild.getName(), target.getUniqueId(), player.getUniqueId()))
+                                                        if (targetUuid.equals(player.getUniqueId()))
                                                         {
-                                                            player.sendMessage(ChatColor.GREEN + "你已将会长转让给 " + target.getDisplayName());
-                                                            target.sendMessage(ChatColor.GREEN + "你已成为公会 [" + guild.getName() + "] 的会长！");
+                                                            player.sendMessage(plugin.getMessage("error.cannot-transfer-self"));
+                                                            return;
+                                                        }
+                                                        String targetDisplay = guildManager.getPlayerNameCached(targetUuid);
+                                                        if (guildManager.transferOwnership(guild.getName(), targetUuid, player.getUniqueId()))
+                                                        {
+                                                            player.sendMessage(ChatColor.GREEN + "你已将会长转让给 " + targetDisplay);
+                                                            Player target = Bukkit.getPlayer(targetUuid);
+                                                            if (target != null) target.sendMessage(ChatColor.GREEN + "你已成为公会 [" + guild.getName() + "] 的会长！");
                                                         }
                                                         else
                                                         {
@@ -639,6 +714,11 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                     player.sendMessage(ChatColor.RED + "用法: /guild tag <标签>");
                                                                     return;
                                                                 }
+                                                                if (!plugin.getFeatureConfig().isTagEnabled())
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                    return;
+                                                                }
                                                                 Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
                                                                 if (guild == null || !guild.hasPermission(player.getUniqueId(), "settings"))
                                                                 {
@@ -652,9 +732,14 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                     return;
                                                                 }
 
-                                                                if (guildManager.changeTag(guild, args[1], player.getUniqueId()) == 0)
+                                                                int result = guildManager.changeTag(guild, args[1], player.getUniqueId());
+                                                                if (result == 0)
                                                                 {
-                                                                    player.sendMessage(plugin.getMessage("guild.tag-updated").replace("%tag%", args[1]));
+                                                                    player.sendMessage(plugin.getMessage("guild.tag-updated").replace("%tag%", guild.getTag()));
+                                                                }
+                                                                else if (result == 4)
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.tag-length-invalid").replace("%max%", String.valueOf(maxTagLen)));
                                                                 }
                                                             }
 
@@ -665,15 +750,26 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                     player.sendMessage(ChatColor.RED + "用法: /guild tagcolor <颜色代码>");
                                                                     return;
                                                                 }
+                                                                if (!plugin.getFeatureConfig().isTagEnabled())
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                    return;
+                                                                }
                                                                 Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
                                                                 if (guild == null || !guild.hasPermission(player.getUniqueId(), "settings"))
                                                                 {
                                                                     player.sendMessage(ChatColor.RED + "你没有权限修改标签颜色");
                                                                     return;
                                                                 }
-                                                                guild.setTagColor("&" + args[1]);
-                                                                guildManager.scheduleSavePublic(guild);
-                                                                player.sendMessage(ChatColor.GREEN + "公会标签颜色已更新");
+                                                                int result = guildManager.changeTagColor(guild, args[1], player.getUniqueId());
+                                                                if (result == 0)
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.tag-color-updated").replace("%color%", guild.getTagColor()));
+                                                                }
+                                                                else if (result == 4)
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.tag-color-invalid"));
+                                                                }
                                                             }
 
                                                             private void handleMotd(Player player, String[] args)
@@ -689,23 +785,31 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                     player.sendMessage(ChatColor.RED + "用法: /guild motd <内容> 或 /guild motd clear");
                                                                     return;
                                                                 }
+                                                                if (!plugin.getFeatureConfig().isMotdEnabled())
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                    return;
+                                                                }
                                                                 Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
                                                                 if (guild == null || !guild.hasPermission(player.getUniqueId(), "motd"))
                                                                 {
                                                                     player.sendMessage(ChatColor.RED + "你没有权限修改公告");
                                                                     return;
                                                                 }
-                                                                if ("clear".equalsIgnoreCase(args[1]))
+                                                                String content = "clear".equalsIgnoreCase(args[1]) ? "" : String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+                                                                if (!guildManager.setMotd(guild, content, player.getUniqueId()))
                                                                 {
-                                                                    guild.setMotd("");
+                                                                    player.sendMessage(plugin.getMessage("guild.motd-too-long"));
+                                                                    return;
+                                                                }
+                                                                if (content.isEmpty())
+                                                                {
                                                                     player.sendMessage(ChatColor.YELLOW + "公告已清空");
                                                                 }
                                                                 else
                                                                 {
-                                                                    guild.setMotd(String.join(" ", Arrays.copyOfRange(args, 1, args.length)));
-                                                                    player.sendMessage(ChatColor.GREEN + "公告已更新");
+                                                                    player.sendMessage(plugin.getMessage("guild.motd-updated"));
                                                                 }
-                                                                guildManager.scheduleSavePublic(guild);
                                                             }
 
                                                             private void handleChat(Player player, String[] args)
@@ -713,6 +817,11 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                 if (args.length < 1)
                                                                 {
                                                                     player.sendMessage(ChatColor.RED + "用法: /guild chat <消息>");
+                                                                    return;
+                                                                }
+                                                                if (!plugin.getFeatureConfig().isChatEnabled())
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.feature-disabled"));
                                                                     return;
                                                                 }
                                                                 Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
@@ -729,7 +838,7 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                 }
                                                                 if (member.isMuted())
                                                                 {
-                                                                    player.sendMessage(ChatColor.RED + "你已被禁言，无法发送消息");
+                                                                    player.sendMessage(plugin.getMessage("chat.muted"));
                                                                     return;
                                                                 }
                                                                 String message = String.join(" ", args);
@@ -749,11 +858,21 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                     player.sendMessage(ChatColor.RED + "用法: /guildofficerchat <消息>");
                                                                     return;
                                                                 }
+                                                                if (!plugin.getFeatureConfig().isChatEnabled())
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                    return;
+                                                                }
                                                                 Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
                                                                 GuildMember self = guild != null ? guild.getMember(player.getUniqueId()) : null;
                                                                 if (guild == null || self == null || (self.getRole() != GuildRole.OFFICER && self.getRole() != GuildRole.OWNER))
                                                                 {
                                                                     player.sendMessage(ChatColor.RED + "只有管理员和会长可以使用管理频道");
+                                                                    return;
+                                                                }
+                                                                if (self.isMuted())
+                                                                {
+                                                                    player.sendMessage(plugin.getMessage("chat.muted"));
                                                                     return;
                                                                 }
                                                                 String message = String.join(" ", args);
@@ -789,7 +908,101 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                 private void handleLog(Player player, String[] args)
                                                                 {
                                                                     int page = parseIntOrDefault(args.length > 1 ? args[1] : null, 1);
-                                                                    player.sendMessage(ChatColor.YELLOW + "公会日志功能开发中... (第" + page + "页)");
+                                                                    Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
+                                                                    if (guild == null)
+                                                                    {
+                                                                        player.sendMessage(ChatColor.RED + "你不在任何公会中");
+                                                                        return;
+                                                                    }
+                                                                    if (!plugin.getGuildConfig().isActivityLogEnabled())
+                                                                    {
+                                                                        player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                        return;
+                                                                    }
+                                                                    List<com.guild.guild.GuildLogEntry> logs = guild.getLogsNewestFirst();
+                                                                    if (logs.isEmpty())
+                                                                    {
+                                                                        player.sendMessage(ChatColor.YELLOW + "暂无公会日志");
+                                                                        return;
+                                                                    }
+                                                                    int pageSize = 10;
+                                                                    int totalPages = Math.max(1, (logs.size() + pageSize - 1) / pageSize);
+                                                                    if (page > totalPages) page = totalPages;
+                                                                    int start = (page - 1) * pageSize;
+                                                                    int end = Math.min(start + pageSize, logs.size());
+                                                                    player.sendMessage(ChatColor.GOLD + "===== 公会日志 (第" + page + "/" + totalPages + "页) =====");
+                                                                    java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("MM-dd HH:mm");
+                                                                    for (int i = start; i < end; i++)
+                                                                    {
+                                                                        com.guild.guild.GuildLogEntry entry = logs.get(i);
+                                                                        player.sendMessage(ChatColor.GRAY + "[" + fmt.format(new Date(entry.getTime())) + "] "
+                                                                            + ChatColor.YELLOW + entry.getType() + ChatColor.WHITE + " " + entry.getActor()
+                                                                            + ChatColor.GRAY + " - " + ChatColor.WHITE + entry.getDetail());
+                                                                    }
+                                                                    if (page < totalPages)
+                                                                    {
+                                                                        player.sendMessage(ChatColor.GRAY + "下一页: /guild log " + (page + 1));
+                                                                    }
+                                                                }
+
+                                                                private void handleVersion(Player player)
+                                                                {
+                                                                    player.sendMessage(ChatColor.GOLD + "===== Guild 版本信息 =====");
+                                                                    player.sendMessage(ChatColor.YELLOW + "插件版本: " + ChatColor.WHITE + plugin.getDescription().getVersion());
+                                                                    player.sendMessage(ChatColor.YELLOW + "配置版本: " + ChatColor.WHITE + plugin.getConfig().getDouble("config-version", 0.0));
+                                                                    player.sendMessage(ChatColor.YELLOW + "作者: " + ChatColor.WHITE + plugin.getDescription().getAuthors());
+                                                                    com.guild.utils.UpdateChecker checker = plugin.getUpdateChecker();
+                                                                    if (checker != null)
+                                                                    {
+                                                                        if (checker.isUpdateAvailable())
+                                                                        {
+                                                                            player.sendMessage(ChatColor.YELLOW + "最新版本: " + ChatColor.GREEN + checker.getLatestVersion() + ChatColor.GRAY + " (可更新)");
+                                                                        }
+                                                                        else if (checker.getLatestVersion() != null)
+                                                                        {
+                                                                            player.sendMessage(ChatColor.YELLOW + "最新版本: " + ChatColor.GREEN + checker.getLatestVersion());
+                                                                        }
+                                                                        else if (checker.isLastCheckFailed())
+                                                                        {
+                                                                            player.sendMessage(ChatColor.YELLOW + "更新检查: " + ChatColor.RED + "无法连接更新源");
+                                                                        }
+                                                                    }
+                                                                }
+
+                                                                private void handleCheckUpdate(Player player)
+                                                                {
+                                                                    if (!player.hasPermission("guild.admin"))
+                                                                    {
+                                                                        player.sendMessage(ChatColor.RED + "你没有权限执行此操作");
+                                                                        return;
+                                                                    }
+                                                                    com.guild.utils.UpdateChecker checker = plugin.getUpdateChecker();
+                                                                    if (checker == null)
+                                                                    {
+                                                                        player.sendMessage(ChatColor.RED + "更新检查器未初始化");
+                                                                        return;
+                                                                    }
+                                                                    player.sendMessage(ChatColor.YELLOW + "正在检查更新...");
+                                                                    Bukkit.getScheduler().runTaskAsynchronously(plugin, () ->
+                                                                    {
+                                                                        checker.checkNow();
+                                                                        Bukkit.getScheduler().runTask(plugin, () ->
+                                                                        {
+                                                                            if (checker.isUpdateAvailable())
+                                                                            {
+                                                                                player.sendMessage(ChatColor.GREEN + "发现新版本: v" + checker.getLatestVersion() + ChatColor.GRAY + " (当前 v" + plugin.getDescription().getVersion() + ")");
+                                                                                player.sendMessage(ChatColor.GRAY + "下载地址: https://github.com/Reationura/Plux-Guild/releases");
+                                                                            }
+                                                                            else if (checker.isLastCheckFailed())
+                                                                            {
+                                                                                player.sendMessage(ChatColor.RED + "更新检查失败: 所有更新源均无法访问");
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                player.sendMessage(ChatColor.GREEN + "当前已是最新版本 (v" + plugin.getDescription().getVersion() + ")");
+                                                                            }
+                                                                        });
+                                                                    });
                                                                 }
 
                                                                 private void handleRequests(Player player, String[] args)
@@ -831,20 +1044,21 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                             player.sendMessage(ChatColor.RED + "你不在任何公会中");
                                                                             return;
                                                                         }
-                                                                        Player target = Bukkit.getPlayer(args[1]);
-                                                                        if (target == null)
+                                                                        UUID targetUuid = findMemberUuid(guild, args[1]);
+                                                                        if (targetUuid == null)
                                                                         {
-                                                                            player.sendMessage(ChatColor.RED + "玩家不存在或不在线");
+                                                                            player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                                             return;
                                                                         }
-                                                                        GuildMember member = guild.getMember(target.getUniqueId());
+                                                                        GuildMember member = guild.getMember(targetUuid);
                                                                         if (member == null)
                                                                         {
-                                                                            player.sendMessage(ChatColor.RED + "该玩家不是你的公会成员");
+                                                                            player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                                             return;
                                                                         }
+                                                                        String targetName = guildManager.getPlayerNameCached(targetUuid);
                                                                         player.sendMessage(ChatColor.GOLD + "====== 成员信息 ======");
-                                                                        player.sendMessage(ChatColor.YELLOW + "玩家: " + ChatColor.WHITE + target.getDisplayName());
+                                                                        player.sendMessage(ChatColor.YELLOW + "玩家: " + ChatColor.WHITE + targetName);
                                                                         player.sendMessage(ChatColor.YELLOW + "职位: " + ChatColor.WHITE + member.getRole().getDisplayName());
                                                                         player.sendMessage(ChatColor.YELLOW + "总贡献: " + ChatColor.WHITE + member.getTotalContribution());
                                                                         player.sendMessage(ChatColor.YELLOW + "今日贡献: " + ChatColor.WHITE + member.getDailyContribution());
@@ -857,7 +1071,7 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                         if (args.length < 3)
                                                                         {
                                                                             player.sendMessage(ChatColor.RED + "用法: /guild settings <属性> <值>");
-                                                                            player.sendMessage(ChatColor.YELLOW + "可用属性: public (true/ false)");
+                                                                            player.sendMessage(ChatColor.YELLOW + "可用属性: public (true/false)");
                                                                             return;
                                                                         }
                                                                         Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
@@ -868,10 +1082,15 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                         }
                                                                         switch (args[1].toLowerCase())
                                                                         {
-
-                                                                            case "public": guild.setPublicGuild(Boolean.parseBoolean(args[2]));
-                                                                            player.sendMessage(ChatColor.GREEN + "公开状态已设置为: " + args[2]);
-                                                                            break;
+                                                                            case "public":
+                                                                                if (!"true".equalsIgnoreCase(args[2]) && !"false".equalsIgnoreCase(args[2]))
+                                                                                {
+                                                                                    player.sendMessage(plugin.getMessage("guild.settings-invalid"));
+                                                                                    return;
+                                                                                }
+                                                                                guild.setPublicGuild(Boolean.parseBoolean(args[2]));
+                                                                                player.sendMessage(ChatColor.GREEN + "公开状态已设置为: " + guild.isPublicGuild());
+                                                                                break;
                                                                             default: player.sendMessage(ChatColor.RED + "未知属性: " + args[1]);
                                                                         }
                                                                         guildManager.scheduleSavePublic(guild);
@@ -941,7 +1160,13 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                                 return;
                                                                             }
                                                                             String newName = args[1];
-                                                                                if (guildManager.getGuild(newName) != null)
+                                                                            if (newName.equals(guild.getName()))
+                                                                            {
+                                                                                player.sendMessage(ChatColor.YELLOW + "新名称与当前名称相同");
+                                                                                return;
+                                                                            }
+                                                                                Guild existing = guildManager.getGuild(newName);
+                                                                                if (existing != null && existing != guild)
                                                                                 {
                                                                                     player.sendMessage(ChatColor.RED + "该名称已被占用");
                                                                                     return;
@@ -1006,6 +1231,11 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                             catch (NumberFormatException e)
                                                                             {
                                                                                 player.sendMessage(ChatColor.RED + "无效的经验数量");
+                                                                                return;
+                                                                            }
+                                                                            if (amount <= 0L)
+                                                                            {
+                                                                                player.sendMessage(ChatColor.RED + "经验数量必须大于 0");
                                                                                 return;
                                                                             }
                                                                             guild.addExperience(amount);
@@ -1088,6 +1318,11 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                                 player.sendMessage(ChatColor.RED + "你不在任何公会中");
                                                                                 return;
                                                                             }
+                                                                            if (!plugin.getFeatureConfig().isLevelEnabled())
+                                                                            {
+                                                                                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                                return;
+                                                                            }
                                                                             switch (args[1].toLowerCase())
                                                                             {
                                                                                 case "bexp50": if (guildManager.addExperienceWithCurrency(guild.getName(), player.getUniqueId()))
@@ -1128,10 +1363,10 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                                     player.sendMessage(ChatColor.RED + "你需要管理员以上权限才能禁言");
                                                                                     return;
                                                                                 }
-                                                                                Player target = Bukkit.getPlayer(args[1]);
-                                                                                if (target == null)
+                                                                                UUID targetUuid = findMemberUuid(guild, args[1]);
+                                                                                if (targetUuid == null)
                                                                                 {
-                                                                                    player.sendMessage(ChatColor.RED + "玩家不在线");
+                                                                                    player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                                                     return;
                                                                                 }
                                                                                 long minutes;
@@ -1150,10 +1385,11 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                                     player.sendMessage(ChatColor.RED + "分钟数必须大于 0");
                                                                                     return;
                                                                                 }
-                                                                                GuildMember member = guild.getMember(target.getUniqueId());
+                                                                                if (minutes > 5256000L) minutes = 5256000L;
+                                                                                GuildMember member = guild.getMember(targetUuid);
                                                                                 if (member == null)
                                                                                 {
-                                                                                    player.sendMessage(ChatColor.RED + "该玩家不是公会成员");
+                                                                                    player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                                                     return;
                                                                                 }
 
@@ -1171,8 +1407,10 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                                 }
                                                                                 member.mute(minutes * 60_000L);
                                                                                 guildManager.scheduleSavePublic(guild);
-                                                                                player.sendMessage(ChatColor.GREEN + "已禁言 " + target.getDisplayName() + " " + minutes + " 分钟");
-                                                                                target.sendMessage(ChatColor.RED + "你被禁言 " + minutes + " 分钟");
+                                                                                String targetName = guildManager.getPlayerNameCached(targetUuid);
+                                                                                player.sendMessage(ChatColor.GREEN + "已禁言 " + targetName + " " + minutes + " 分钟");
+                                                                                Player target = Bukkit.getPlayer(targetUuid);
+                                                                                if (target != null) target.sendMessage(ChatColor.RED + "你被禁言 " + minutes + " 分钟");
                                                                             }
 
                                                                             private void handleUnmute(Player player, String[] args)
@@ -1188,22 +1426,24 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
                                                                                     player.sendMessage(ChatColor.RED + "你需要管理员以上权限才能解除禁言");
                                                                                     return;
                                                                                 }
-                                                                                Player target = Bukkit.getPlayer(args[1]);
-                                                                                if (target == null)
+                                                                                UUID targetUuid = findMemberUuid(guild, args[1]);
+                                                                                if (targetUuid == null)
                                                                                 {
-                                                                                    player.sendMessage(ChatColor.RED + "玩家不在线");
+                                                                                    player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                                                     return;
                                                                                 }
-                                                                                GuildMember member = guild.getMember(target.getUniqueId());
+                                                                                GuildMember member = guild.getMember(targetUuid);
                                                                                 if (member == null)
                                                                                 {
-                                                                                    player.sendMessage(ChatColor.RED + "该玩家不是公会成员");
+                                                                                    player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                                                     return;
                                                                                 }
                                                                                 member.unmute();
                                                                                 guildManager.scheduleSavePublic(guild);
-                                                                                player.sendMessage(ChatColor.GREEN + "已解除 " + target.getDisplayName() + " 的禁言");
-                                                                                target.sendMessage(ChatColor.GREEN + "你已被解除禁言");
+                                                                                String targetName = guildManager.getPlayerNameCached(targetUuid);
+                                                                                player.sendMessage(ChatColor.GREEN + "已解除 " + targetName + " 的禁言");
+                                                                                Player target = Bukkit.getPlayer(targetUuid);
+                                                                                if (target != null) target.sendMessage(ChatColor.GREEN + "你已被解除禁言");
                                                                             }
 
                                                                             private void handleBalance(Player player)
@@ -1220,6 +1460,11 @@ public boolean onCommand(CommandSender sender, Command cmd, String label, String
 
                                                                             private void handleOpenBank(Player player)
                                                                             {
+                                                                                if (!plugin.getFeatureConfig().isBankEnabled())
+                                                                                {
+                                                                                    player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                                    return;
+                                                                                }
                                                                                 Guild guild = guildManager.getPlayerGuild(player.getUniqueId());
                                                                                 if (guild == null)
                                                                                 {

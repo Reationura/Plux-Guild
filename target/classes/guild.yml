@@ -61,6 +61,19 @@ auto-kick-inactive-days: 0
 auto-dormant-days: 0
 
 # ---------- 聊天格式 ----------
+# 公会公告最大长度（字符）
+max-motd-length:     100
+# 成员昵称最大长度（字符）
+max-nickname-length: 16
+
+# ---------- 公会活动日志 ----------
+# 记录建会/入会/退会/踢人/升降职/改名/改标签/公告/升级/银行存取等操作
+activity-log:
+  # 是否启用活动日志（/guild log 查看）
+  enabled: true
+  # 每个公会最多保留的日志条数
+  max-records: 200
+
 chat:
   # 公会频道格式（/guild chat），可用占位符:
   #   {tag_color} 标签颜色   {tag} 标签

@@ -41,13 +41,27 @@ public class ChatInputListener implements Listener
     public boolean hasPendingAction(UUID playerUuid)
     {
         return pendingActions.containsKey(playerUuid);
-    }@ EventHandler(priority = EventPriority.HIGHEST) public void onAsyncPlayerChat(AsyncPlayerChatEvent event)
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onAsyncPlayerChat(AsyncPlayerChatEvent event)
     {
         Player player = event.getPlayer();
         PendingChatAction action = pendingActions.remove(player.getUniqueId());
         if (action == null) return;
         event.setCancelled(true);
         String input = event.getMessage().trim();
+        try
+        {
+            Bukkit.getScheduler().runTask(plugin, () -> dispatchAction(player, action, input));
+        }
+        catch (IllegalStateException ignored)
+        {
+        }
+    }
+
+    private void dispatchAction(Player player, PendingChatAction action, String input)
+    {
         switch (action.getActionType())
         {
             case "guild_name": handleGuildNameCreation(player, input);
@@ -71,7 +85,8 @@ public class ChatInputListener implements Listener
             case "confirm_disband": handleConfirmDisband(player, input, action.getContext());
             break;
             default: break;
-        }}
+        }
+    }
 
         private void handleGuildNameCreation(Player player, String input)
         {
@@ -128,30 +143,35 @@ public class ChatInputListener implements Listener
             }
 
             final String finalTag = input;
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                Guild guild = plugin.getGuildManager().createGuild(guildName, player);
-                if (guild == null)
+            Guild guild = plugin.getGuildManager().createGuild(guildName, player, finalTag);
+            if (guild == null)
+            {
+                if (plugin.getGuildManager().getGuild(guildName) != null)
                 {
-                    if (plugin.getGuildManager().getGuild(guildName) != null)
-                    {
-                        player.sendMessage(plugin.getMessage("guild.already-exists"));
-                    }
-                    return;
+                    player.sendMessage(plugin.getMessage("guild.already-exists"));
                 }
-                guild.setTag(finalTag);
-                plugin.getGuildManager().scheduleSavePublic(guild);
-                player.sendMessage(plugin.getMessage("guild.created").replace("%name%", guildName));
-                player.sendMessage(ChatColor.GREEN + "公会标签已设置为: " + finalTag);
-                GuildGUI.openGUI(plugin, player);
-            });
+                else
+                {
+                    player.sendMessage(plugin.getMessage("guild.create-failed"));
+                }
+                return;
+            }
+            player.sendMessage(plugin.getMessage("guild.created").replace("%name%", guildName));
+            player.sendMessage(ChatColor.GREEN + "公会标签已设置为: " + finalTag);
+            GuildGUI.openGUI(plugin, player);
         }
 
         private void handleGuildTagSetting(Player player, String input, Object context)
         {
+            if (!plugin.getFeatureConfig().isTagEnabled())
+            {
+                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                return;
+            }
             int maxTagLen = plugin.getGuildConfig().getMaxTagLength();
             if (input.length() < 1 || input.length() > maxTagLen)
             {
-                player.sendMessage(plugin.getMessage("guild.tag-length-invalid") .replace("%max%", String.valueOf(maxTagLen)));
+                player.sendMessage(plugin.getMessage("guild.tag-length-invalid").replace("%max%", String.valueOf(maxTagLen)));
                 return;
             }
             Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
@@ -161,20 +181,31 @@ public class ChatInputListener implements Listener
                 return;
             }
 
-            if (plugin.getGuildManager().changeTag(guild, input, player.getUniqueId()) == 0)
+            int result = plugin.getGuildManager().changeTag(guild, input, player.getUniqueId());
+            if (result == 0)
             {
                 player.sendMessage(plugin.getMessage("guild.tag-updated").replace("%tag%", input));
             }
+            else if (result == 3)
+            {
+                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+            }
+            else if (result == 4)
+            {
+                player.sendMessage(plugin.getMessage("guild.tag-length-invalid").replace("%max%", String.valueOf(maxTagLen)));
+            }
 
-            final Player finalPlayer = player;
-
-            final Guild finalGuild = guild;
-            Bukkit.getScheduler().runTask(plugin, () -> GuildManageGUI.openGUI(plugin, finalPlayer, finalGuild));
+            GuildManageGUI.openGUI(plugin, player, guild);
         }
 
         private void handleGuildMotdSetting(Player player, String input)
         {
-            if (input.length() > 100)
+            if (!plugin.getFeatureConfig().isMotdEnabled())
+            {
+                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                return;
+            }
+            if (input.length() > plugin.getGuildConfig().getMaxMotdLength())
             {
                 player.sendMessage(plugin.getMessage("guild.motd-too-long"));
                 return;
@@ -185,14 +216,16 @@ public class ChatInputListener implements Listener
                 player.sendMessage(plugin.getMessage("guild.no-permission"));
                 return;
             }
-            guild.setMotd(input);
-            plugin.getGuildManager().scheduleSavePublic(guild);
-            player.sendMessage(plugin.getMessage("guild.motd-updated"));
+            if (plugin.getGuildManager().setMotd(guild, input, player.getUniqueId()))
+            {
+                player.sendMessage(plugin.getMessage("guild.motd-updated"));
+            }
+            else
+            {
+                player.sendMessage(plugin.getMessage("guild.motd-too-long"));
+            }
 
-            final Player finalPlayer = player;
-
-            final Guild finalGuild = guild;
-            Bukkit.getScheduler().runTask(plugin, () -> GuildManageGUI.openGUI(plugin, finalPlayer, finalGuild));
+            GuildManageGUI.openGUI(plugin, player, guild);
         }
 
         private void handleGuildRename(Player player, String input)
@@ -238,12 +271,13 @@ public class ChatInputListener implements Listener
                     return;
                 }
             }
-            if (input.equalsIgnoreCase(guild.getName()))
+            if (input.equals(guild.getName()))
             {
                 player.sendMessage(ChatColor.YELLOW + "新名称与当前名称相同");
                 return;
             }
-            if (plugin.getGuildManager().getGuild(input) != null)
+            Guild existing = plugin.getGuildManager().getGuild(input);
+            if (existing != null && existing != guild)
             {
                 player.sendMessage(plugin.getMessage("guild.already-exists"));
                 return;
@@ -251,21 +285,24 @@ public class ChatInputListener implements Listener
             final String oldName = guild.getName();
             final UUID operatorUuid = player.getUniqueId();
 
-            Bukkit.getScheduler().runTask(plugin, () ->
+            if (plugin.getGuildManager().renameGuild(oldName, input, operatorUuid))
             {
-                if (plugin.getGuildManager().renameGuild(oldName, input, operatorUuid))
-                {
-                    player.sendMessage(ChatColor.GREEN + "公会已重命名为: " + input);
-                    GuildGUI.openGUI(plugin, player);
-                }
-                else
-                {
-                    player.sendMessage(ChatColor.RED + "重命名失败");
-                }});
+                player.sendMessage(ChatColor.GREEN + "公会已重命名为: " + input);
+                GuildGUI.openGUI(plugin, player);
+            }
+            else
+            {
+                player.sendMessage(ChatColor.RED + "重命名失败");
+            }
         }
 
         private void handleBankDeposit(Player player, String input)
         {
+            if (!plugin.getFeatureConfig().isBankEnabled())
+            {
+                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                return;
+            }
             long amount = parsePositiveLong(player, input);
             if (amount <= 0L) return;
             Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
@@ -276,21 +313,22 @@ public class ChatInputListener implements Listener
             }
             if (plugin.getGuildManager().depositToBank(guild.getName(), player.getUniqueId(), amount))
             {
-                player.sendMessage(plugin.getMessage("bank.deposit-success") .replace("%amount%", String.valueOf(amount)));
+                player.sendMessage(plugin.getMessage("bank.deposit-success").replace("%amount%", String.valueOf(amount)));
             }
             else
             {
                 player.sendMessage(plugin.getMessage("bank.deposit-failed"));
             }
-
-            final Player finalPlayer = player;
-
-            final Guild finalGuild = guild;
-            Bukkit.getScheduler().runTask(plugin, () -> GuildBankGUI.openBankGUI(plugin, finalPlayer, finalGuild));
+            GuildBankGUI.openBankGUI(plugin, player, guild);
         }
 
         private void handleBankWithdraw(Player player, String input)
         {
+            if (!plugin.getFeatureConfig().isBankEnabled())
+            {
+                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                return;
+            }
             long amount = parsePositiveLong(player, input);
             if (amount <= 0L) return;
             Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
@@ -301,17 +339,13 @@ public class ChatInputListener implements Listener
             }
             if (plugin.getGuildManager().withdrawFromBank(guild.getName(), player.getUniqueId(), amount))
             {
-                player.sendMessage(plugin.getMessage("bank.withdraw-success") .replace("%amount%", String.valueOf(amount)));
+                player.sendMessage(plugin.getMessage("bank.withdraw-success").replace("%amount%", String.valueOf(amount)));
             }
             else
             {
                 player.sendMessage(plugin.getMessage("bank.withdraw-failed"));
             }
-
-            final Player finalPlayer = player;
-
-            final Guild finalGuild = guild;
-            Bukkit.getScheduler().runTask(plugin, () -> GuildBankGUI.openBankGUI(plugin, finalPlayer, finalGuild));
+            GuildBankGUI.openBankGUI(plugin, player, guild);
         }
 
         private long parsePositiveLong(Player player, String input)
@@ -341,22 +375,32 @@ public class ChatInputListener implements Listener
                 player.sendMessage(ChatColor.YELLOW + "已取消设置昵称");
                 return;
             }
-            if (input.length() > 16)
+            if (!plugin.getFeatureConfig().isNicknameEnabled())
             {
-                player.sendMessage(ChatColor.RED + "昵称长度不能超过16个字符");
+                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                return;
+            }
+            int maxNickname = plugin.getGuildConfig().getMaxNicknameLength();
+            if (input.length() > maxNickname)
+            {
+                player.sendMessage(ChatColor.RED + "昵称长度不能超过" + maxNickname + "个字符");
                 return;
             }
             UUID targetUuid = (UUID) context;
             Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
             if (guild == null)
             {
-                player.sendMessage(ChatColor.RED + "你不在公会中");
+                player.sendMessage(plugin.getMessage("guild.not-in-guild"));
                 return;
             }
-            GuildMember member = guild.getMember(player.getUniqueId());
-            if (member == null || member.getRole() != GuildRole.OFFICER && member.getRole() != GuildRole.OWNER)
+            if (!guild.hasPermission(player.getUniqueId(), "settings"))
             {
-                player.sendMessage(ChatColor.RED + "你没有权限设置昵称");
+                player.sendMessage(plugin.getMessage("guild.no-permission"));
+                return;
+            }
+            if (guild.getMember(targetUuid) == null)
+            {
+                player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                 return;
             }
             guild.setMemberNickname(targetUuid, input);
@@ -370,8 +414,7 @@ public class ChatInputListener implements Listener
                 targetPlayer.sendMessage(ChatColor.GREEN + "你的公会昵称已被设置为: " + input);
             }
 
-            final Player finalPlayer = player;
-            Bukkit.getScheduler().runTask(plugin, () -> GuildGUI.openGUI(plugin, finalPlayer));
+            GuildGUI.openGUI(plugin, player);
         }
 
         private void handleConfirmLeave(Player player, String input, Object context)

@@ -18,6 +18,8 @@ public class UpdateChecker
 
     private volatile boolean lastCheckFailed;
 
+    private final java.util.concurrent.atomic.AtomicBoolean checking = new java.util.concurrent.atomic.AtomicBoolean(false);
+
     public UpdateChecker(GuildPlugin plugin)
     {
         this.plugin = plugin;
@@ -32,6 +34,19 @@ public class UpdateChecker
     }
 
     public void checkNow()
+    {
+        if (!checking.compareAndSet(false, true)) return;
+        try
+        {
+            doCheck();
+        }
+        finally
+        {
+            checking.set(false);
+        }
+    }
+
+    private void doCheck()
     {
         List<String> mirrors = plugin.getConfig().getStringList("update-check.mirrors");
         if (mirrors.isEmpty())

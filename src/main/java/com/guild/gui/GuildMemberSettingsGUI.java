@@ -23,7 +23,8 @@ public class GuildMemberSettingsGUI
             return;
         }
         targetPlayerMap.put(player.getUniqueId(), targetUuid);
-        String targetName = Bukkit.getOfflinePlayer(targetUuid).getName();
+        String targetName = plugin.getGuildManager().getPlayerNameCached(targetUuid);
+        if (targetName == null || targetName.isEmpty()) targetName = "未知";
         Inventory inv = Bukkit.createInventory( new SimpleGuildGUIHolder("member_settings"), 27, GuiBuilder.color("&6&l玩家设置: &e" + targetName));
         GuiBuilder.drawBorder(inv, 3, GuiBuilder.DECORATION_MATERIAL);
         inv.setItem(13, VersionCompat.createPlayerHead(targetUuid, member.getRole().getColor() + targetName, GuiBuilder.color(GuiBuilder.COLOR_INFO + "职位: " + member.getRole().getDisplayName())));

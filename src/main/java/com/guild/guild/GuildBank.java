@@ -54,16 +54,27 @@ public class GuildBank
 
     public void addDepositRecord(String playerName, long amount)
     {
-        Map<Long, Long> records = depositHistory.computeIfAbsent(playerName, k -> new ConcurrentHashMap<>());
-        records.put(System.currentTimeMillis(), amount);
-        trimHistory(records);
+        record(depositHistory, playerName, amount);
     }
 
     public void addWithdrawRecord(String playerName, long amount)
     {
-        Map<Long, Long> records = withdrawHistory.computeIfAbsent(playerName, k -> new ConcurrentHashMap<>());
-        records.put(System.currentTimeMillis(), amount);
-        trimHistory(records);
+        record(withdrawHistory, playerName, amount);
+    }
+
+    private void record(Map<String, Map<Long, Long>> history, String playerName, long amount)
+    {
+        Map<Long, Long> records = history.computeIfAbsent(playerName, k -> new ConcurrentHashMap<>());
+        long timestamp = System.currentTimeMillis();
+        synchronized (records)
+        {
+            while (records.containsKey(timestamp))
+            {
+                timestamp++;
+            }
+            records.put(timestamp, amount);
+            trimHistory(records);
+        }
     }
 
     private void trimHistory(Map<Long, Long> records)

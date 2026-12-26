@@ -33,6 +33,7 @@ public class PlayerListener implements Listener
         }
         Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
         if (guild == null) return;
+        if (!plugin.getFeatureConfig().isNotificationEnabled()) return;
         for (GuildMember member : guild.getMembers().values())
         {
             if (member.getUuid().equals(player.getUniqueId())) continue;
@@ -56,6 +57,7 @@ public class PlayerListener implements Listener
         GuildMemberSettingsGUI.removeTargetUuid(player);
         Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
         if (guild == null) return;
+        if (!plugin.getFeatureConfig().isNotificationEnabled()) return;
         for (GuildMember member : guild.getMembers().values())
         {
             if (member.getUuid().equals(player.getUniqueId())) continue;
