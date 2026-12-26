@@ -298,7 +298,7 @@ public final class GuiBuilder
 
                                 public static ItemStack expProgressButton(long current, long required, int level)
                                 {
-                                    double percentage = (double) current / required * 100;
+                                    double percentage = required <= 0L ? 100.0 : Math.min(100.0, (double) current / required * 100);
                                     String progress = "";
                                     for (int i = 0;
                                     i < 10;

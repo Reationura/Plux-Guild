@@ -10,7 +10,7 @@ plugin.disabled: Guild 插件已停用!
 plugin.author: "作者: Reationura(ya_xzer21145)"
 message.prefix: "&8[&6公會&8] &r"
 update.available: "&e[Guild] &a發現新版本 &f%latest% &7(當前 %current%)&a，請及時更新！"
-plugin.version: v3.0.4
+plugin.version: v3.1.3
 
 guild.created: "&a成功創建公會: %name%"
 guild.deleted: "&c公會已解散"
@@ -97,3 +97,15 @@ gui.item.upgrade: "&a升級公會"
 gui.item.buy-exp: "&b購買經驗"
 gui.item.deposit: "&a存入資金"
 gui.item.withdraw: "&c取出資金"
+
+guild.feature-disabled: "&c該功能已被伺服器關閉"
+guild.invite-full: "&c公會成員已滿，無法邀請"
+guild.invite-already-in-guild: "&c該玩家已在其他公會中"
+guild.invite-disabled: "&c該玩家已關閉公會邀請"
+guild.invite-pending: "&c該玩家已有待處理的邀請"
+guild.tag-color-invalid: "&c該標籤顏色不在允許範圍內"
+guild.tag-color-updated: "&a標籤顏色已更新為: &e%color%"
+guild.settings-invalid: "&c設置值無效，請輸入 true 或 false"
+guild.create-failed: "&c創建公會失敗"
+error.cannot-transfer-self: "&c不能將會長轉讓給自己"
+guild.request-sent: "&a已向公會 [%name%] 發送加入申請"

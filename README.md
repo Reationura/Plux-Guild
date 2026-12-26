@@ -2,7 +2,7 @@
 
 > 建会、招人、升级、银行、商店、排行榜，一个插件全搞定 —— 全 GUI 可视化操作，13 种玩法自动攒经验，1.7~26.X 全版本开箱即用
 
-![Version](https://img.shields.io/badge/版本-3.1.1-orange)
+![Version](https://img.shields.io/badge/版本-3.1.3-orange)
 ![Java](https://img.shields.io/badge/Java-8-blue)
 ![Folia](https://img.shields.io/badge/Folia-supported-green)
 
@@ -12,7 +12,9 @@
 - 🖥️ **GUI 界面** - 可视化操作界面，聊天输入创建公会，无需记忆命令
 - 📊 **等级系统** - 公会最高 100 级（可配置），等级提升解锁更多成员上限
 - ⚡ **经验系统** - 击杀怪物/玩家、挖掘、放置、钓鱼、繁殖、交易、附魔、合成、酿造、熔炼、驯服、成就等 13 种行为均可获取公会经验
-- 🏦 **银行系统** - 公会成员存取资金，支持限额、税率、每日限额、职位权限、大额审计日志
+- 🏦 **银行系统** - 公会成员存取资金，支持限额、税率、每日限额、职位权限、大额审计日志、每日自动利息
+- 📜 **活动日志** - 建会/入会/踢人/升降职/改名/银行存取等操作全程记录，`/guild log` 分页查看
+- 👥 **成员列表** - 独立分页 GUI，每页 28 人，显示职位与贡献，点击即可管理
 - 🛒 **公会商店** - shop.yml 自定义商品，按等级解锁，支持命令/物品/经验/公会币等 5 种动作
 - 💬 **聊天频道** - 独立公会聊天与管理频道，格式完全配置化
 - 🏷️ **标签系统** - 自定义公会标签，支持颜色代码白名单
@@ -46,7 +48,7 @@
 
 ### 安装
 
-1. 下载最新版本的 `Guild-3.1.1.jar`
+1. 下载最新版本的 `Guild-3.1.3.jar`
 2. 将插件放入服务器的 `plugins` 文件夹
 3. 启动服务器，插件将自动生成配置文件
 4. 根据需要修改 `plugins/Guild/config.yml` 配置文件
@@ -93,6 +95,8 @@ mvn clean package
 | `/guild balance` | 查询银行余额 |
 | `/guild upgrade` | 付费升级公会 |
 | `/guild top` | 贡献排行榜 |
+| `/guild log [页码]` | 查看公会活动日志 |
+| `/guild version` | 查看插件与配置版本 |
 | `/guild promote / demote / transfer <玩家>` | 晋升/降级/移交会长 |
 | `/guild mute <玩家> <分钟>` / `unmute <玩家>` | 禁言/解除禁言 |
 | `/guild reload` | 重载配置（需 guild.admin） |
@@ -112,6 +116,7 @@ mvn clean package
 | `/guild gexp <公会名> <数量>` | 给予公会经验 |
 | `/guild clxplev <公会名>` | 清零等级经验 |
 | `/guild delete <公会名>` | 强制删除公会（二次确认） |
+| `/guild checkupdate` | 立即检查插件更新 |
 
 ## 权限节点
 
@@ -138,7 +143,7 @@ mvn clean package
 
 全部配置文件均带中文注释说明，支持 `/guild reload` 热重载。
 
-### 核心配置（config.yml，版本 1.4）
+### 核心配置（config.yml，版本 1.6）
 
 ```yaml
 language: zh_cn            # zh_cn / zh_tw / en_US
@@ -201,7 +206,7 @@ Guild/
 │   ├── papi/                      # PlaceholderAPI 变量注册
 │   └── utils/                     # UpdateChecker 更新检查 / VersionCompat 版本兼容
 ├── src/main/resources/
-│   ├── plugin.yml / config.yml    # 插件描述 / 主配置（v1.4）
+│   ├── plugin.yml / config.yml    # 插件描述 / 主配置（v1.6）
 │   ├── *.yml                      # 拆分配置（features/guild/currency/experience/bank/gui/shop）
 │   └── lang/                      # zh_cn / zh_tw / en_US 语言包
 └── pom.xml                        # Maven 构建配置
@@ -209,7 +214,7 @@ Guild/
 
 ## 文档
 
-完整使用文档（功能详解/命令/权限/PAPI 变量/FAQ）见 [WIKI.md](WIKI.md)，版本变更见 [AAA-CHANGELOG3.1.1.md](AAA-CHANGELOG3.1.1.md)。
+完整使用文档（功能详解/命令/权限/PAPI 变量/FAQ）见 [WIKI.md](WIKI.md)，版本变更见 [AAA-CHANGELOG3.1.3.md](AAA-CHANGELOG3.1.3.md)（3.1.2 见 [AAA-CHANGELOG3.1.2.md](AAA-CHANGELOG3.1.2.md)）。
 
 ## 开发者信息
 

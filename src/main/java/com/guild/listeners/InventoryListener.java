@@ -6,7 +6,9 @@ import com.guild.gui.GuildGUI;
 import com.guild.gui.GuildGUIHolder;
 import com.guild.gui.GuildManageGUI;
 import com.guild.gui.GuildMemberSettingsGUI;
+import com.guild.gui.GuildMembersGUI;
 import com.guild.gui.GuildShopGUI;
+import com.guild.gui.SimpleGuildGUIHolder;
 import com.guild.guild.Guild;
 import com.guild.guild.GuildMember;
 import com.guild.guild.GuildRole;
@@ -51,6 +53,8 @@ public class InventoryListener implements Listener
 
     private static final String GUI_SHOP = "shop";
 
+    private static final String GUI_MEMBERS = "members";
+
     public InventoryListener(GuildPlugin plugin)
     {
         this.plugin = plugin;
@@ -89,7 +93,9 @@ public class InventoryListener implements Listener
         if (item == null || !item.hasItemMeta()) return;
         String displayName = ChatColor.stripColor(item.getItemMeta().getDisplayName());
         Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
-        switch (getGuiType(topInv))
+        String guiType = getGuiType(topInv);
+        if (guiType == null) return;
+        switch (guiType)
         {
             case GUI_BANK: handleBankClick(player, guild, displayName);
             break;
@@ -100,6 +106,8 @@ public class InventoryListener implements Listener
             case GUI_MEMBER_SETTINGS: handleMemberSettingsClick(player, displayName);
             break;
             case GUI_SHOP: handleShopClick(player, displayName);
+            break;
+            case GUI_MEMBERS: handleMembersClick(player, guild, displayName);
             break;
             default: if (guild != null)
             {
@@ -134,6 +142,14 @@ public class InventoryListener implements Listener
             @ EventHandler(priority = EventPriority.MONITOR) public void onInventoryClose(InventoryCloseEvent event)
             {
                 if (!(event.getPlayer() instanceof Player)) return;
+                if (event.getInventory() != null && event.getInventory().getHolder() instanceof SimpleGuildGUIHolder)
+                {
+                    SimpleGuildGUIHolder holder = (SimpleGuildGUIHolder) event.getInventory().getHolder();
+                    if (GUI_MEMBERS.equals(holder.getGuiType()))
+                    {
+                        GuildMembersGUI.remove((Player) event.getPlayer());
+                    }
+                }
                 if (event.getInventory() == null || event.getInventory().getType() != InventoryType.ANVIL) return;
                 Player player = (Player) event.getPlayer();
                 UUID uuid = player.getUniqueId();
@@ -218,12 +234,77 @@ public class InventoryListener implements Listener
                                         GuildGUI.openGuildListGUI(plugin, player);
                                     }}
 
+                                    private void handleMembersClick(Player player, Guild guild, String name)
+                                    {
+                                        if (guild == null) return;
+                                        if (name.contains("返回"))
+                                        {
+                                            GuildGUI.openGUI(plugin, player);
+                                            return;
+                                        }
+                                        if (name.contains("上一页"))
+                                        {
+                                            GuildMembersGUI.openGUI(plugin, player, guild, GuildMembersGUI.getPage(player) - 1);
+                                            return;
+                                        }
+                                        if (name.contains("下一页"))
+                                        {
+                                            GuildMembersGUI.openGUI(plugin, player, guild, GuildMembersGUI.getPage(player) + 1);
+                                            return;
+                                        }
+                                        for (Map.Entry<UUID, GuildMember> entry : guild.getMembers().entrySet())
+                                        {
+                                            UUID uuid = entry.getKey();
+                                            GuildMember member = entry.getValue();
+                                            if (member == null) continue;
+                                            String playerName = plugin.getGuildManager().getPlayerNameCached(uuid);
+                                            String display = member.getNickname() != null && !member.getNickname().isEmpty() ? member.getNickname() : playerName;
+                                            if (name.equals(playerName) || name.equals(display))
+                                            {
+                                                GuildMemberSettingsGUI.openGUI(plugin, player, guild, uuid);
+                                                return;
+                                            }
+                                        }
+                                    }
+
                                     private void handleGuildListClick(Player player, String name)
                                     {
                                         if (name.contains("返回"))
                                         {
                                             GuildGUI.openGUI(plugin, player);
-                                        }}
+                                            return;
+                                        }
+                                        Guild guild = plugin.getGuildManager().getGuild(name);
+                                        if (guild == null) return;
+                                        if (plugin.getGuildManager().isInGuild(player.getUniqueId()))
+                                        {
+                                            player.sendMessage(plugin.getMessage("guild.already-in-guild"));
+                                            return;
+                                        }
+                                        if (!guild.isPublicGuild() && !player.hasPermission("guild.admin"))
+                                        {
+                                            player.sendMessage(plugin.getMessage("guild.guild-not-found"));
+                                            return;
+                                        }
+                                        if (!guild.canAddMember())
+                                        {
+                                            player.sendMessage(plugin.getMessage("guild.invite-full"));
+                                            return;
+                                        }
+                                        plugin.getGuildManager().addRequest(guild.getName(), player.getUniqueId(), player.getName());
+                                        player.sendMessage(plugin.getMessage("guild.request-sent").replace("%name%", guild.getName()));
+                                        for (UUID memberUuid : guild.getMembers().keySet())
+                                        {
+                                            Player onlineMember = Bukkit.getPlayer(memberUuid);
+                                            if (onlineMember == null || !onlineMember.isOnline()) continue;
+                                            GuildMember gm = guild.getMember(memberUuid);
+                                            if (gm == null || (gm.getRole() != GuildRole.OFFICER && gm.getRole() != GuildRole.OWNER)) continue;
+                                            onlineMember.sendMessage(plugin.getMessage("guild.join-request")
+                                                .replace("%player%", player.getDisplayName())
+                                                .replace("%name%", guild.getName()));
+                                        }
+                                        player.closeInventory();
+                                    }
 
                                         private void handleBankClick(Player player, Guild guild, String name)
                                         {
@@ -321,16 +402,15 @@ public class InventoryListener implements Listener
 
                                                     private void handlePromote(Player player, Guild guild, UUID targetUuid)
                                                     {
-                                                        GuildMember member = guild.getMember(player.getUniqueId());
-                                                        if (member == null || member.getRole() != GuildRole.OFFICER && member.getRole() != GuildRole.OWNER)
+                                                        if (!guild.hasPermission(player.getUniqueId(), "promote"))
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "你没有权限执行此操作");
+                                                            player.sendMessage(plugin.getMessage("guild.no-permission"));
                                                             return;
                                                         }
                                                         GuildMember targetMember = guild.getMember(targetUuid);
                                                         if (targetMember == null)
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "该玩家不在公会中");
+                                                            player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                             return;
                                                         }
                                                         if (targetMember.getRole() == GuildRole.OFFICER || targetMember.getRole() == GuildRole.OWNER)
@@ -359,16 +439,15 @@ public class InventoryListener implements Listener
 
                                                     private void handleDemote(Player player, Guild guild, UUID targetUuid)
                                                     {
-                                                        GuildMember member = guild.getMember(player.getUniqueId());
-                                                        if (member == null || member.getRole() != GuildRole.OFFICER && member.getRole() != GuildRole.OWNER)
+                                                        if (!guild.hasPermission(player.getUniqueId(), "demote"))
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "你没有权限执行此操作");
+                                                            player.sendMessage(plugin.getMessage("guild.no-permission"));
                                                             return;
                                                         }
                                                         GuildMember targetMember = guild.getMember(targetUuid);
                                                         if (targetMember == null)
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "该玩家不在公会中");
+                                                            player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                             return;
                                                         }
                                                         if (targetMember.getRole() == GuildRole.MEMBER)
@@ -402,16 +481,15 @@ public class InventoryListener implements Listener
 
                                                     private void handleKick(Player player, Guild guild, UUID targetUuid)
                                                     {
-                                                        GuildMember member = guild.getMember(player.getUniqueId());
-                                                        if (member == null || member.getRole() != GuildRole.OFFICER && member.getRole() != GuildRole.OWNER)
+                                                        if (!guild.hasPermission(player.getUniqueId(), "kick"))
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "你没有权限执行此操作");
+                                                            player.sendMessage(plugin.getMessage("guild.no-permission"));
                                                             return;
                                                         }
                                                         GuildMember targetMember = guild.getMember(targetUuid);
                                                         if (targetMember == null)
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "该玩家不在公会中");
+                                                            player.sendMessage(plugin.getMessage("error.player-not-in-guild"));
                                                             return;
                                                         }
                                                         if (targetMember.getRole() == GuildRole.OWNER)
@@ -423,7 +501,7 @@ public class InventoryListener implements Listener
 
                                                         if (!plugin.getGuildManager().kickMember(guild.getName(), targetUuid, player.getUniqueId()))
                                                         {
-                                                            player.sendMessage(ChatColor.RED + "踢出失败，目标职位高于你或数据异常");
+                                                            player.sendMessage(plugin.getMessage("error.cannot-kick-higher-role"));
                                                             return;
                                                         }
                                                         player.sendMessage(ChatColor.GREEN + "已将 " + targetName + " 踢出公会");
@@ -459,6 +537,11 @@ public class InventoryListener implements Listener
                                                             if (name.contains("返回"))
                                                             {
                                                                 GuildGUI.openGUI(plugin, player);
+                                                                return;
+                                                            }
+                                                            if (!plugin.getFeatureConfig().isShopEnabled())
+                                                            {
+                                                                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
                                                                 return;
                                                             }
                                                             com.guild.config.ShopConfig shopConfig = plugin.getShopConfig();
@@ -497,7 +580,12 @@ public class InventoryListener implements Listener
                                                                 player.sendMessage(org.bukkit.ChatColor.RED + "购买失败，你需要 " + item.getPrice() + " " + curName);
                                                                 return;
                                                             }
-                                                            executeShopAction(player, guild, item);
+                                                            if (!executeShopAction(player, guild, item))
+                                                            {
+                                                                plugin.getGuildCurrency().deposit(player.getUniqueId(), item.getPrice(), item.getCurrencyType());
+                                                                player.sendMessage(org.bukkit.ChatColor.RED + "商品发放失败，已退还费用");
+                                                                return;
+                                                            }
                                                             if (!item.getBuyMessage().isEmpty())
                                                             {
                                                                 player.sendMessage(org.bukkit.ChatColor.translateAlternateColorCodes('&',
@@ -505,54 +593,66 @@ public class InventoryListener implements Listener
                                                             }
                                                         }
 
-                                                        private void executeShopAction(Player player, com.guild.guild.Guild guild, com.guild.config.ShopConfig.ShopItemEntry item)
+                                                        private boolean executeShopAction(Player player, com.guild.guild.Guild guild, com.guild.config.ShopConfig.ShopItemEntry item)
                                                         {
                                                             String value = item.getActionValue().replace("%player%", player.getName());
                                                             switch (item.getAction())
                                                             {
                                                                 case COMMAND:
-                                                                    player.performCommand(value);
-                                                                    break;
+                                                                    return player.performCommand(value);
                                                                 case CONSOLE:
-                                                                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), value);
-                                                                    break;
+                                                                    return Bukkit.dispatchCommand(Bukkit.getConsoleSender(), value);
                                                                 case GIVE_ITEM:
-                                                                    giveShopItem(player, value);
-                                                                    break;
+                                                                    return giveShopItem(player, value);
                                                                 case GUILD_EXP:
                                                                     try
                                                                     {
                                                                         long exp = Long.parseLong(value.trim());
+                                                                        if (exp <= 0L) return false;
                                                                         guild.addExperience(exp);
                                                                         plugin.getGuildManager().scheduleSavePublic(guild);
+                                                                        return true;
                                                                     }
-                                                                    catch (NumberFormatException ignored) {}
-                                                                    break;
+                                                                    catch (NumberFormatException e)
+                                                                    {
+                                                                        return false;
+                                                                    }
                                                                 case GUILD_COIN:
                                                                     try
                                                                     {
                                                                         long amount = Long.parseLong(value.trim());
-                                                                        plugin.getGuildManager().depositPlayerGuildCurrency(player.getUniqueId(), amount);
+                                                                        return plugin.getGuildManager().depositPlayerGuildCurrency(player.getUniqueId(), amount);
                                                                     }
-                                                                    catch (NumberFormatException ignored) {}
-                                                                    break;
+                                                                    catch (NumberFormatException e)
+                                                                    {
+                                                                        return false;
+                                                                    }
+                                                                default:
+                                                                    return false;
                                                             }
                                                         }
 
-                                                        private void giveShopItem(Player player, String format)
+                                                        private boolean giveShopItem(Player player, String format)
                                                         {
                                                             try
                                                             {
                                                                 String[] parts = format.split(":");
                                                                 org.bukkit.Material mat = org.bukkit.Material.valueOf(parts[0].toUpperCase());
                                                                 int amount = parts.length > 1 ? Integer.parseInt(parts[1]) : 1;
+                                                                if (amount <= 0) return false;
                                                                 org.bukkit.inventory.ItemStack stack = new org.bukkit.inventory.ItemStack(mat, amount);
-                                                                player.getInventory().addItem(stack);
+                                                                Map<Integer, ItemStack> leftovers = player.getInventory().addItem(stack);
+                                                                for (ItemStack left : leftovers.values())
+                                                                {
+                                                                    player.getWorld().dropItemNaturally(player.getLocation(), left);
+                                                                }
                                                                 player.updateInventory();
+                                                                return true;
                                                             }
                                                             catch (Exception e)
                                                             {
                                                                 plugin.getLogger().warning("Failed to give shop item: " + format + " - " + e.getMessage());
+                                                                return false;
                                                             }
                                                         }
 
@@ -590,7 +690,7 @@ public class InventoryListener implements Listener
 
                                                                 private boolean handleToggleButtons(Player player, Guild guild, String name)
                                                                 {
-                                                                    if (name.contains("公会邀请"))
+                                                                    if (name.contains("邀请设置") || name.contains("公会邀请"))
                                                                     {
                                                                         boolean enabled = plugin.getGuildManager().togglePlayerInvites(player.getUniqueId());
                                                                         player.sendMessage(enabled ? ChatColor.GREEN + "已开启公会邀请" : ChatColor.RED + "已关闭公会邀请");
@@ -639,6 +739,21 @@ public class InventoryListener implements Listener
 
                                                                         private void handleMemberHeadClick(Player player, Guild guild, String name)
                                                                         {
+                                                                            if (name.contains("个人设置"))
+                                                                            {
+                                                                                boolean invites = plugin.getGuildManager().getPlayerSettings(player.getUniqueId()).isAllowInvites();
+                                                                                boolean notify = plugin.getGuildManager().getPlayerSettings(player.getUniqueId()).isNotifyOnlineStatus();
+                                                                                player.sendMessage(ChatColor.GOLD + "个人设置:");
+                                                                                player.sendMessage(ChatColor.YELLOW + "- 公会邀请: " + (invites ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭"));
+                                                                                player.sendMessage(ChatColor.YELLOW + "- 上下线通知: " + (notify ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭"));
+                                                                                player.sendMessage(ChatColor.GRAY + "点击界面中的开关按钮可切换");
+                                                                                return;
+                                                                            }
+                                                                            if (name.contains("成员列表"))
+                                                                            {
+                                                                                GuildMembersGUI.openGUI(plugin, player, guild);
+                                                                                return;
+                                                                            }
                                                                             for (Map.Entry<UUID, GuildMember> entry : guild.getMembers().entrySet())
                                                                             {
                                                                                 UUID targetUuid = entry.getKey();
@@ -653,9 +768,14 @@ public class InventoryListener implements Listener
 
                                                                             }
 
-                                                                            private void handleUpgradeClick(Player player, Guild guild)
+                                                                        private void handleUpgradeClick(Player player, Guild guild)
+                                                                        {
+                                                                            if (!plugin.getFeatureConfig().isLevelEnabled())
                                                                             {
-                                                                                if (!guild.getOwner().equals(player.getUniqueId()))
+                                                                                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                                                                                return;
+                                                                            }
+                                                                            if (!guild.getOwner().equals(player.getUniqueId()))
                                                                                 {
                                                                                     player.sendMessage(ChatColor.RED + "只有公会会长才能升级公会");
                                                                                     return;
@@ -670,7 +790,6 @@ public class InventoryListener implements Listener
                                                                                     long cost = plugin.getCurrencyConfig().getLevelUpCost(guild.getLevel() - 1);
                                                                                     String costStr = plugin.getGuildCurrency().formatAmount(cost, plugin.getCurrencyConfig().getCurrencyType());
                                                                                     player.sendMessage(ChatColor.GREEN + "成功使用 " + costStr + " 将公会升级到 " + guild.getLevel() + " 级！");
-                                                                                    guild.broadcast(ChatColor.YELLOW + "恭喜！公会在 " + player.getName() + " 的努力下升级到了 " + guild.getLevel() + " 级！");
                                                                                     player.closeInventory();
                                                                                 }
                                                                                 else

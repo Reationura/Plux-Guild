@@ -37,6 +37,7 @@ public String getPlayerName(UUID uuid)
         String name = plugin.getServer().getOfflinePlayer(uuid).getName();
         if (name != null && !name.isEmpty())
         {
+            if (playerNameCache.size() >= 8192) playerNameCache.clear();
             playerNameCache.put(uuid, name);
         }
         cleanupIfNeeded();

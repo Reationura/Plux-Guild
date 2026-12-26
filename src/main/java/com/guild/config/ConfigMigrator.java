@@ -8,11 +8,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class ConfigMigrator
 {
-    public static final double TARGET_VERSION = 1.4;
+    public static final double TARGET_VERSION = 1.6;
 
     private static final String[] CONFIG_FILES =
     {
@@ -123,6 +127,8 @@ public final class ConfigMigrator
         return total;
     }
 
+    private static final Pattern BROKEN_VALUE = Pattern.compile("^(\\s*[^#\\s][^:]*:\\s*)([^\"'\\s\\[\\{].*?:\\s.*)$");
+
     private static int mergeFile(GuildPlugin plugin, String name)
     {
         File file = new File(plugin.getDataFolder(), name);
@@ -137,11 +143,18 @@ public final class ConfigMigrator
         {
             YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
                 new InputStreamReader(resource, StandardCharsets.UTF_8));
-            YamlConfiguration current = YamlConfiguration.loadConfiguration(file);
+            String[] repairedText = new String[1];
+            YamlConfiguration current = loadWithRepair(file, repairedText);
+            boolean repaired = repairedText[0] != null;
             if (current.getKeys(true).isEmpty() && !defaults.getKeys(true).isEmpty())
             {
-                plugin.getLogger().warning("  " + name + " 解析失败（可能存在未加引号的值），已用内置默认文件重建");
+                plugin.getLogger().warning("  " + name + " 解析失败，已用内置默认文件重建");
                 current = defaults;
+                repaired = true;
+            }
+            else if (repaired)
+            {
+                plugin.getLogger().info("  " + name + " 检测到未加引号的冒号值，已自动修复（原有内容保留）");
             }
             int added = 0;
             for (String key : defaults.getKeys(true))
@@ -157,6 +170,10 @@ public final class ConfigMigrator
                 current.save(file);
                 plugin.getLogger().info("  " + name + " 补齐 " + added + " 个配置项");
             }
+            else if (repaired)
+            {
+                current.save(file);
+            }
             return added;
         }
         catch (Exception e)
@@ -164,6 +181,55 @@ public final class ConfigMigrator
             plugin.getLogger().warning("迁移配置失败: " + name + " (" + e.getMessage() + ")");
             return 0;
         }
+    }
+
+    private static YamlConfiguration loadWithRepair(File file, String[] repairedText)
+    {
+        try
+        {
+            String raw = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            if (raw.startsWith("\uFEFF")) raw = raw.substring(1);
+            YamlConfiguration direct = new YamlConfiguration();
+            try
+            {
+                direct.loadFromString(raw);
+                return direct;
+            }
+            catch (Exception parseFailure)
+            {
+                String fixed = repairYamlText(raw);
+                if (fixed.equals(raw)) throw parseFailure;
+                YamlConfiguration repaired = new YamlConfiguration();
+                repaired.loadFromString(fixed);
+                repairedText[0] = fixed;
+                return repaired;
+            }
+        }
+        catch (Exception e)
+        {
+            repairedText[0] = null;
+            return new YamlConfiguration();
+        }
+    }
+
+    private static String repairYamlText(String text)
+    {
+        String[] lines = text.split("\\r?\\n", -1);
+        List<String> out = new ArrayList<>(lines.length);
+        for (String line : lines)
+        {
+            Matcher m = BROKEN_VALUE.matcher(line);
+            if (m.matches())
+            {
+                String value = m.group(2).replace("\\", "\\\\").replace("\"", "\\\"");
+                out.add(m.group(1) + "\"" + value + "\"");
+            }
+            else
+            {
+                out.add(line);
+            }
+        }
+        return String.join("\n", out);
     }
 
     private static void saveResourceIfPresent(GuildPlugin plugin, String name)

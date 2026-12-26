@@ -51,6 +51,10 @@ public class GuildConfig extends SimpleFileConfig
     public boolean isAllowSelfDemote() { return config.getBoolean("allow-self-demote", false); }
     public int getAutoKickInactiveDays() { return config.getInt("auto-kick-inactive-days", 0); }
     public int getAutoDormantDays() { return config.getInt("auto-dormant-days", 0); }
+    public int getMaxMotdLength() { return Math.max(1, config.getInt("max-motd-length", 100)); }
+    public int getMaxNicknameLength() { return Math.max(1, config.getInt("max-nickname-length", 16)); }
+    public boolean isActivityLogEnabled() { return config.getBoolean("activity-log.enabled", true); }
+    public int getActivityLogMaxRecords() { return Math.max(10, config.getInt("activity-log.max-records", 200)); }
 
     public String getChatFormat() { return config.getString("chat.format", "&6[公会] &f[{tag}] {player}: {message}"); }
 

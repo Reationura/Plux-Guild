@@ -184,13 +184,7 @@ public final class GuildAPI implements GuildAPIProvider
 
     public GuildData createGuild(String name, String tag, Player owner)
     {
-        Guild guild = plugin.getGuildManager().createGuild(name, owner);
-        if (guild != null && tag != null && !tag.isEmpty()
-            && (guild.getTag() == null || guild.getTag().isEmpty()))
-        {
-            guild.setTag(tag);
-            plugin.getGuildManager().scheduleSavePublic(guild);
-        }
+        Guild guild = plugin.getGuildManager().createGuild(name, owner, tag);
         return guild != null ? new GuildData(guild) : null;
     }
 
@@ -254,7 +248,7 @@ public final class GuildAPI implements GuildAPIProvider
         return new GuildInviteInfo(
             invite.getGuildName(),
             invite.getInviterUuid(),
-            Bukkit.getOfflinePlayer(invite.getInviterUuid()).getName(),
+            plugin.getGuildManager().getPlayerNameCached(invite.getInviterUuid()),
             invite.getTargetUuid(),
             invite.getTargetName(),
             invite.getInviteTime());

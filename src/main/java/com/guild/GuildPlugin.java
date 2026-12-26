@@ -74,7 +74,7 @@ public class GuildPlugin extends JavaPlugin
 
     private UpdateChecker updateChecker;
 
-    private static final double CURRENT_CONFIG_VERSION = 1.4;
+    private static final double CURRENT_CONFIG_VERSION = 1.6;
 
     @Override
     public void onEnable()
@@ -109,6 +109,13 @@ public class GuildPlugin extends JavaPlugin
     @Override
     public void onDisable()
     {
+        try
+        {
+            Bukkit.getScheduler().cancelTasks(this);
+        }
+        catch (Exception ignored)
+        {
+        }
         if (guildManager != null)
         {
             guildManager.shutdown();
@@ -195,8 +202,14 @@ public class GuildPlugin extends JavaPlugin
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8")))
             {
                 String line;
+                boolean firstLine = true;
                 while ((line = reader.readLine()) != null)
                 {
+                    if (firstLine)
+                    {
+                        firstLine = false;
+                        if (line.startsWith("\uFEFF")) line = line.substring(1);
+                    }
                     line = line.trim();
                     if (line.isEmpty() || line.startsWith("#")) continue;
                     int colonIndex = line.indexOf(':');

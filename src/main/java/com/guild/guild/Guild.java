@@ -21,6 +21,7 @@ public class Guild
     private long createdTime;
     private final Map<UUID, GuildMember> members = new ConcurrentHashMap<>();
     private final Map<String, GuildPermission> permissions = new ConcurrentHashMap<>();
+    private final java.util.Deque<GuildLogEntry> logs = new java.util.ArrayDeque<>();
     private GuildBank bank;
 
     private final GuildPlugin plugin;
@@ -88,6 +89,53 @@ public class Guild
         members.put(uuid, new GuildMember(uuid, role));
     }
 
+    public void addMember(UUID uuid, GuildRole role, long joinedTime)
+    {
+        members.put(uuid, new GuildMember(uuid, role, joinedTime));
+    }
+
+    public void normalizeOwner()
+    {
+        if (owner == null) return;
+        GuildMember ownerMember = members.get(owner);
+        if (ownerMember == null)
+        {
+            members.put(owner, new GuildMember(owner, GuildRole.OWNER));
+        }
+        else if (ownerMember.getRole() != GuildRole.OWNER)
+        {
+            ownerMember.setRole(GuildRole.OWNER);
+        }
+    }
+
+    public void addLog(GuildLogEntry entry, int maxRecords)
+    {
+        if (entry == null) return;
+        synchronized (logs)
+        {
+            logs.addLast(entry);
+            int limit = Math.max(10, maxRecords);
+            while (logs.size() > limit)
+            {
+                logs.pollFirst();
+            }
+        }
+    }
+
+    public java.util.List<GuildLogEntry> getLogsNewestFirst()
+    {
+        java.util.List<GuildLogEntry> result = new java.util.ArrayList<>();
+        synchronized (logs)
+        {
+            java.util.Iterator<GuildLogEntry> it = logs.descendingIterator();
+            while (it.hasNext())
+            {
+                result.add(it.next());
+            }
+        }
+        return result;
+    }
+
     public void removeMember(UUID uuid)
     {
         members.remove(uuid);
@@ -131,6 +179,7 @@ public class Guild
 
     private void checkLevelUp()
     {
+        if (plugin != null && plugin.getFeatureConfig() != null && !plugin.getFeatureConfig().isLevelEnabled()) return;
         int maxLevel = getMaxLevel();
         boolean leveledUp = false;
         int oldLevel = level;

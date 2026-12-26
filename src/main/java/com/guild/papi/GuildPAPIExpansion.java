@@ -26,7 +26,7 @@ public class GuildPAPIExpansion extends PlaceholderExpansion
     @Override
     public String getAuthor()
     {
-        return "ya_xzer21145";
+        return "Reationura(ya_xzer21145)";
     }
 
     @Override
@@ -72,6 +72,7 @@ public class GuildPAPIExpansion extends PlaceholderExpansion
 
     private String resolvePlaceholder(UUID uuid, String params)
     {
+        if (params == null) return "";
         Guild guild = plugin.getGuildManager().getPlayerGuild(uuid);
         String p = params.toLowerCase();
         switch (p)
@@ -84,15 +85,19 @@ public class GuildPAPIExpansion extends PlaceholderExpansion
                 return guild != null ? guild.getTagColor() : "";
             case "level":
                 return guild != null ? String.valueOf(guild.getLevel()) : "0";
+            case "max_level":
+                return String.valueOf(plugin.getGuildConfig().getMaxLevel());
             case "experience":
             case "exp":
                 return guild != null ? String.valueOf(guild.getExperience()) : "0";
+            case "daily_experience":
+                return guild != null ? String.valueOf(guild.getDailyExperience()) : "0";
             case "required_experience":
             case "required_exp":
                 return guild != null ? String.valueOf(guild.getRequiredExperience()) : "0";
             case "owner":
                 if (guild == null || guild.getOwner() == null) return "";
-                String ownerName = plugin.getPlayerNameCache().getPlayerName(guild.getOwner());
+                String ownerName = plugin.getGuildManager().getPlayerNameCached(guild.getOwner());
                 return ownerName != null ? ownerName : "";
             case "member_count":
                 return guild != null ? String.valueOf(guild.getMembers().size()) : "0";

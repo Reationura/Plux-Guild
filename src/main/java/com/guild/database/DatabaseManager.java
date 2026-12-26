@@ -1,6 +1,7 @@
 package com.guild.database;
 import com.guild.GuildPlugin;
 import com.guild.guild.Guild;
+import com.guild.guild.GuildLogEntry;
 import com.guild.guild.GuildMember;
 import com.guild.guild.GuildPermission;
 import com.guild.guild.GuildRole;
@@ -13,6 +14,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Level;
@@ -84,7 +86,7 @@ public class DatabaseManager
             loadPlayerSettings();
             plugin.getLogger().info("Database initialized: " + (mysql ? "MySQL" : "SQLite"));
         }
-        catch (SQLException e)
+        catch (Exception e)
         {
             plugin.getLogger().log(Level.SEVERE, "Failed to initialize database", e);
         }
@@ -243,6 +245,12 @@ public class DatabaseManager
                 stmt.execute("CREATE TABLE IF NOT EXISTS player_currency (" +
                     "uuid VARCHAR(36) PRIMARY KEY," +
                     "balance BIGINT DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+                stmt.execute("CREATE TABLE IF NOT EXISTS guild_logs (" +
+                    "guild_name VARCHAR(64)," +
+                    "time BIGINT," +
+                    "type VARCHAR(32)," +
+                    "actor VARCHAR(64)," +
+                    "detail VARCHAR(255)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
             }
             return;
         }
@@ -255,6 +263,7 @@ public class DatabaseManager
             stmt.execute("CREATE TABLE IF NOT EXISTS player_settings (" + "uuid TEXT PRIMARY KEY," + "guild_invites INTEGER DEFAULT 1," + "join_notifications INTEGER DEFAULT 1)");
             stmt.execute("CREATE TABLE IF NOT EXISTS guild_banks (" + "guild_name TEXT PRIMARY KEY," + "balance INTEGER DEFAULT 0)");
             stmt.execute("CREATE TABLE IF NOT EXISTS player_currency (" + "uuid TEXT PRIMARY KEY," + "balance INTEGER DEFAULT 0)");
+            stmt.execute("CREATE TABLE IF NOT EXISTS guild_logs (" + "guild_name TEXT," + "time INTEGER," + "type TEXT," + "actor TEXT," + "detail TEXT)");
         }
     }
 
@@ -262,6 +271,7 @@ public class DatabaseManager
     {
         try (Connection conn = getConnection())
         {
+            Map<String, Guild> loaded = new LinkedHashMap<>();
             try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guilds");
             ResultSet rs = ps.executeQuery())
             {
@@ -296,11 +306,21 @@ public class DatabaseManager
                     guild.setMotd(motd);
                     guild.setPublicGuild(publicGuild);
                     guild.setCreatedTime(createdTime);
-                    loadGuildMembers(conn, guild);
-                    loadGuildPermissions(conn, guild);
-                    loadGuildBank(conn, guild);
-                    plugin.getGuildManager().addGuild(guild);
+                    loaded.put(name.toLowerCase(), guild);
                 }
+            }
+            if (loaded.isEmpty()) return;
+            loadAllMembers(conn, loaded);
+            for (Guild guild : loaded.values())
+            {
+                guild.normalizeOwner();
+            }
+            loadAllPermissions(conn, loaded);
+            loadAllBanks(conn, loaded);
+            loadAllLogs(conn, loaded);
+            for (Guild guild : loaded.values())
+            {
+                plugin.getGuildManager().addGuild(guild);
             }
         }
         catch (SQLException e)
@@ -309,95 +329,151 @@ public class DatabaseManager
         }
     }
 
-    private void loadGuildMembers(Connection conn, Guild guild) throws SQLException
+    private void loadAllMembers(Connection conn, Map<String, Guild> loaded) throws SQLException
     {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guild_members WHERE guild_name = ?"))
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guild_members");
+        ResultSet rs = ps.executeQuery())
         {
-            ps.setString(1, guild.getName());
-            try (ResultSet rs = ps.executeQuery())
+            while (rs.next())
             {
-                while (rs.next())
+                String guildName = rs.getString("guild_name");
+                Guild guild = guildName == null ? null : loaded.get(guildName.toLowerCase());
+                if (guild == null) continue;
+                UUID uuid;
+                GuildRole role;
+                try
                 {
-                    UUID uuid;
-                    GuildRole role;
-                    try
-                    {
-                        uuid = UUID.fromString(rs.getString("uuid"));
-                        role = GuildRole.valueOf(rs.getString("role"));
-                    }
-                    catch (Exception malformed)
-                    {
-                        plugin.getLogger().warning("跳过数据损坏的成员记录 (公会: " + guild.getName() + ")");
-                        continue;
-                    }
-                    long totalContribution = rs.getLong("total_contribution");
-                    long dailyContribution = rs.getLong("daily_contribution");
-                    boolean muted = rs.getBoolean("muted");
-                    long mutedUntil = rs.getLong("muted_until");
-                    String nickname = rs.getString("nickname");
-                    GuildMember member = new GuildMember(uuid, role);
-                    member.setTotalContribution(totalContribution);
-                    member.setDailyContribution(dailyContribution);
-                    if (muted)
-                    {
-                        long remainingMute = mutedUntil - System.currentTimeMillis();
-                        if (remainingMute > 0)
-                        {
-                            member.mute(remainingMute);
-                        }
-                    }
-                    if (nickname != null && !nickname.isEmpty())
-                    {
-                        member.setNickname(nickname);
-                    }
-                    guild.getMembers().put(uuid, member);
+                    uuid = UUID.fromString(rs.getString("uuid"));
+                    role = GuildRole.valueOf(rs.getString("role"));
                 }
+                catch (Exception malformed)
+                {
+                    plugin.getLogger().warning("跳过数据损坏的成员记录 (公会: " + guild.getName() + ")");
+                    continue;
+                }
+                long totalContribution = rs.getLong("total_contribution");
+                long dailyContribution = rs.getLong("daily_contribution");
+                boolean muted = rs.getBoolean("muted");
+                long mutedUntil = rs.getLong("muted_until");
+                String nickname = rs.getString("nickname");
+                long joinedTime = rs.getLong("joined_time");
+                GuildMember member = new GuildMember(uuid, role, joinedTime);
+                member.setTotalContribution(totalContribution);
+                member.setDailyContribution(dailyContribution);
+                if (muted)
+                {
+                    long remainingMute = mutedUntil - System.currentTimeMillis();
+                    if (remainingMute > 0)
+                    {
+                        member.mute(remainingMute);
+                    }
+                }
+                if (nickname != null && !nickname.isEmpty())
+                {
+                    member.setNickname(nickname);
+                }
+                guild.getMembers().put(uuid, member);
             }
         }
     }
 
-    private void loadGuildPermissions(Connection conn, Guild guild) throws SQLException
+    private void loadAllPermissions(Connection conn, Map<String, Guild> loaded) throws SQLException
     {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guild_permissions WHERE guild_name = ?"))
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guild_permissions");
+        ResultSet rs = ps.executeQuery())
         {
-            ps.setString(1, guild.getName());
-            try (ResultSet rs = ps.executeQuery())
+            while (rs.next())
             {
-                while (rs.next())
+                String guildName = rs.getString("guild_name");
+                Guild guild = guildName == null ? null : loaded.get(guildName.toLowerCase());
+                if (guild == null) continue;
+                String permission = rs.getString("permission");
+                int level = rs.getInt("level");
+                GuildPermission perm;
+                switch (level)
                 {
-                    String permission = rs.getString("permission");
-                    int level = rs.getInt("level");
-                    GuildPermission perm;
-                    switch (level)
-                    {
-                        case 1:
-                            perm = GuildPermission.MEMBER;
-                            break;
-                        case 2:
-                            perm = GuildPermission.OFFICER;
-                            break;
-                        default:
-                            perm = GuildPermission.OWNER;
-                            break;
-                    }
-                    guild.getPermissions().put(permission, perm);
+                    case 2:
+                        perm = GuildPermission.OFFICER;
+                        break;
+                    case 3:
+                        perm = GuildPermission.OWNER;
+                        break;
+                    default:
+                        perm = GuildPermission.MEMBER;
+                        break;
                 }
+                guild.getPermissions().put(permission, perm);
             }
         }
     }
 
-    private void loadGuildBank(Connection conn, Guild guild) throws SQLException
+    private void loadAllBanks(Connection conn, Map<String, Guild> loaded) throws SQLException
     {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guild_banks WHERE guild_name = ?"))
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guild_banks");
+        ResultSet rs = ps.executeQuery())
         {
-            ps.setString(1, guild.getName());
-            try (ResultSet rs = ps.executeQuery())
+            while (rs.next())
             {
-                if (rs.next())
-                {
-                    long balance = rs.getLong("balance");
-                    guild.getBank().setBalance(balance);
-                }
+                String guildName = rs.getString("guild_name");
+                Guild guild = guildName == null ? null : loaded.get(guildName.toLowerCase());
+                if (guild == null) continue;
+                guild.getBank().setBalance(rs.getLong("balance"));
+            }
+        }
+    }
+
+    private void loadAllLogs(Connection conn, Map<String, Guild> loaded) throws SQLException
+    {
+        int maxRecords = plugin.getGuildConfig() != null ? plugin.getGuildConfig().getActivityLogMaxRecords() : 200;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM guild_logs ORDER BY time ASC");
+        ResultSet rs = ps.executeQuery())
+        {
+            while (rs.next())
+            {
+                String guildName = rs.getString("guild_name");
+                Guild guild = guildName == null ? null : loaded.get(guildName.toLowerCase());
+                if (guild == null) continue;
+                GuildLogEntry entry = new GuildLogEntry(
+                    rs.getLong("time"),
+                    rs.getString("type"),
+                    rs.getString("actor"),
+                    rs.getString("detail"));
+                guild.addLog(entry, maxRecords);
+            }
+        }
+        catch (SQLException e)
+        {
+            if (!isMissingTable(e))
+            {
+                throw e;
+            }
+        }
+    }
+
+    private boolean isMissingTable(SQLException e)
+    {
+        String message = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+        return message.contains("no such table") || message.contains("doesn't exist");
+    }
+
+    public void insertGuildLog(String guildName, GuildLogEntry entry)
+    {
+        if (guildName == null || entry == null) return;
+        try (Connection conn = getConnection();
+        PreparedStatement ps = conn.prepareStatement("INSERT INTO guild_logs (guild_name, time, type, actor, detail) VALUES (?, ?, ?, ?, ?)"))
+        {
+            ps.setString(1, guildName);
+            ps.setLong(2, entry.getTime());
+            ps.setString(3, entry.getType());
+            ps.setString(4, entry.getActor());
+            ps.setString(5, entry.getDetail().length() > 255 ? entry.getDetail().substring(0, 255) : entry.getDetail());
+            ps.executeUpdate();
+        }
+        catch (SQLException e)
+        {
+            if (!isMissingTable(e))
+            {
+                plugin.getLogger().warning("Failed to insert guild log: " + e.getMessage());
             }
         }
     }
@@ -500,11 +576,25 @@ public class DatabaseManager
                 }
             }
             long balance = Math.max(0L, initialBalance);
-            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO player_currency (uuid, balance) VALUES (?, ?)"))
+            String insertSql = mysql
+                ? "INSERT IGNORE INTO player_currency (uuid, balance) VALUES (?, ?)"
+                : "INSERT OR IGNORE INTO player_currency (uuid, balance) VALUES (?, ?)";
+            try (PreparedStatement ps = conn.prepareStatement(insertSql))
             {
                 ps.setString(1, uuid);
                 ps.setLong(2, balance);
                 ps.executeUpdate();
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT balance FROM player_currency WHERE uuid = ?"))
+            {
+                ps.setString(1, uuid);
+                try (ResultSet rs = ps.executeQuery())
+                {
+                    if (rs.next())
+                    {
+                        return rs.getLong("balance");
+                    }
+                }
             }
             return balance;
         }
@@ -536,7 +626,7 @@ public class DatabaseManager
 
     public void migrateGuildName(String oldName, String newName)
     {
-        String[] tables = { "guild_members", "guild_permissions", "guild_banks" };
+        String[] tables = { "guild_members", "guild_permissions", "guild_banks", "guild_logs" };
         try (Connection conn = getConnection())
         {
             conn.setAutoCommit(false);
@@ -709,6 +799,11 @@ public class DatabaseManager
                     ps.setString(1, guildName);
                     ps.executeUpdate();
                 }
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM guild_logs WHERE guild_name = ?"))
+                {
+                    ps.setString(1, guildName);
+                    ps.executeUpdate();
+                }
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM guilds WHERE name = ?"))
                 {
                     ps.setString(1, guildName);
@@ -743,6 +838,10 @@ public class DatabaseManager
     public void reload()
     {
         close();
+        if (plugin.getGuildManager() != null)
+        {
+            plugin.getGuildManager().prepareReload();
+        }
         initialize();
     }
 }

@@ -1,6 +1,6 @@
 # Guild 公会插件使用文档
 
-> 插件版本：3.1.1 ｜ 配置文件版本：1.4 ｜ 作者：Reationura(ya_xzer21145)
+> 插件版本：3.1.3 ｜ 配置文件版本：1.6 ｜ 作者：Reationura(ya_xzer21145)
 > 功能全面的 Minecraft 公会管理插件：GUI 可视化操作 / 等级经验 / 银行 / 商店 / 聊天频道 / 多货币 / 多语言 / 开发者 API
 
 ---
@@ -59,7 +59,7 @@
 
 ## 2. 安装与快速开始
 
-1. 将 `Guild-3.1.1.jar` 放入服务器 `plugins/` 目录
+1. 将 `Guild-3.1.3.jar` 放入服务器 `plugins/` 目录
 2. 启动服务器，插件自动生成全部配置文件与语言包
 3. 按需修改 `plugins/Guild/` 下的配置（每个文件顶部都有注释说明）
 4. 修改后执行 `/guild reload` 重载，**无需重启服务器**
@@ -401,7 +401,7 @@ Spigot / Paper / Purpur / Folia 全支持，Minecraft 1.8 ~ 26.2+。`plugin.yml`
 bank.yml `withdraw-permission: OFFICER`（默认已是）；或用 `/guild permission` 调整任意操作的最低职位门槛。
 
 **Q8：提示"配置文件版本较旧"要怎么办？**
-无需处理。3.1.0 起配置迁移完全自动化：旧配置先备份至 `plugins/Guild/backup/config-v旧版本-时间戳/`，随后自动补齐缺失配置项（玩家自定义值全部保留）并写入 `config-version: 1.4`。数据库同样先备份再自动补列，数据不受影响。
+无需处理。3.1.0 起配置迁移完全自动化：旧配置先备份至 `plugins/Guild/backup/config-v旧版本-时间戳/`，随后自动补齐缺失配置项（玩家自定义值全部保留）并写入 `config-version: 1.6`。数据库同样先备份再自动补列，数据不受影响。
 
 **Q9：占位符不显示值？**
 确认已安装 PlaceholderAPI 且 Guild 在其之后加载（软依赖已自动处理）；无公会玩家变量返回空属正常设计。

@@ -18,6 +18,11 @@ public class GuildGUI
 {
     public static void openGUI(GuildPlugin plugin, Player player)
     {
+        if (!plugin.getFeatureConfig().isGuiEnabled())
+        {
+            player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+            return;
+        }
         Guild guild = plugin.getGuildManager().getPlayerGuild(player.getUniqueId());
         if (guild == null)
         {
@@ -26,6 +31,12 @@ public class GuildGUI
         else
         {
             GuildMember member = guild.getMember(player.getUniqueId());
+            if (member == null)
+            {
+                plugin.getGuildManager().removePlayerFromGuild(player.getUniqueId());
+                openNoGuildGUI(plugin, player);
+                return;
+            }
             switch (member.getRole())
             {
                 case OWNER: openOwnerGUI(plugin, player, guild);
@@ -79,6 +90,11 @@ public class GuildGUI
 
         public static void openGuildListGUI(GuildPlugin plugin, Player player)
         {
+            if (!plugin.getFeatureConfig().isGuiEnabled())
+            {
+                player.sendMessage(plugin.getMessage("guild.feature-disabled"));
+                return;
+            }
             Map<String, Guild> guilds = plugin.getGuildManager().getGuilds();
             if (guilds.isEmpty())
             {
@@ -88,8 +104,10 @@ public class GuildGUI
             Inventory inv = Bukkit.createInventory( new SimpleGuildGUIHolder("list"), 54, GuiBuilder.color("&6&l所 有 公 会"));
             GuiBuilder.drawBorder(inv, 6, GuiBuilder.DECORATION_MATERIAL);
             int slot = 10;
+            boolean admin = player.hasPermission("guild.admin");
             for (Guild guild : guilds.values())
             {
+                if (!admin && !guild.isPublicGuild()) continue;
                 if (slot >= 44) break;
                 if (slot % 9 == 8)
                 {

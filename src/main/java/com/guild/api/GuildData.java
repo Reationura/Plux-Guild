@@ -44,8 +44,13 @@ public final class GuildData
 
     public String getOwnerName()
     {
+        com.guild.GuildPlugin instance = com.guild.GuildPlugin.getInstance();
+        if (instance != null && instance.getGuildManager() != null)
+        {
+            return instance.getGuildManager().getPlayerNameCached(guild.getOwner());
+        }
         OfflinePlayer op = Bukkit.getOfflinePlayer(guild.getOwner());
-        return op != null ? op.getName() : "未知";
+        return op != null && op.getName() != null ? op.getName() : "未知";
     }
 
     public int getLevel()
